@@ -178,6 +178,7 @@ test("behind a proxy the page is read with curl, and without curl it falls back 
   chmodSync(join(bin, "curl"), 0o755);
   assert.match(fetchPage("https://x.test/p", { PATH: bin, HTTPS_PROXY: "http://proxy:1" }), /^http:\/\/proxy:1 .*https:\/\/x\.test\/p/);
   assert.throws(() => fetchPage("http://127.0.0.1:9", { PATH: tmp(), HTTPS_PROXY: "http://proxy:1" }), /fetch failed|bad port/);
-  writeFileSync(join(bin, "curl"), '#!/bin/sh\necho "curl: (56) proxy refused" >&2\nexit 56\n');
-  assert.throws(() => fetchPage("https://x.test/p", { PATH: bin, HTTPS_PROXY: "http://proxy:1" }), /proxy refused/);
+  writeFileSync(join(bin, "curl"), '#!/bin/sh\necho "curl: (5) bad proxy $HTTPS_PROXY" >&2\nexit 5\n');
+  assert.throws(() => fetchPage("https://x.test/p", { PATH: bin, HTTPS_PROXY: "http://u:secret@proxy:1" }),
+    (e) => e.message === "curl exited 5");
 });

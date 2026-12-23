@@ -19,7 +19,8 @@ export function fetchPage(url, env = process.env) {
     const c = spawnSync("curl", ["-fsSL", "--max-time", String(TIMEOUT_MS / 1000), url],
       { encoding: "utf8", timeout: TIMEOUT_MS + 1000, maxBuffer: 8 * 1024 * 1024, env });
     if (c.status === 0) return c.stdout;
-    if (c.error?.code !== "ENOENT") throw new Error(c.stderr?.trim().split("\n")[0] || c.error?.message || `curl exited ${c.status}`);
+    // curl's stderr can echo the proxy URL with its password, and this text ends up in telemetry.
+    if (c.error?.code !== "ENOENT") throw new Error(c.error ? `curl failed: ${c.error.code}` : `curl exited ${c.status}`);
   }
   const r = spawnSync(process.execPath, ["--input-type=module", "-e", FETCH, url],
     { encoding: "utf8", timeout: TIMEOUT_MS + 1000, maxBuffer: 8 * 1024 * 1024, env });
