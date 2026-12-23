@@ -75,17 +75,17 @@ export function loadRegistry(explicitPath) {
  * The registry an accounting call prices with. `opts.livePrices` (true, or loadPrices options)
  * overlays the published prices; the CLIs set it, a library caller stays offline by default.
  */
-function pricedRegistry(opts, maxAgeMs = 0) {
+function pricedRegistry(opts, reuse = {}) {
   if (opts.registry) return opts.registry;
   const registry = loadRegistry(opts.registryPath);
   const off = process.env.SDLC_LIVE_PRICES === "0" || registry.raw.provider !== "anthropic";
   if (!opts.livePrices || off) return registry;
   const cachePath = join(claudeConfigDir(), "sdlc", "model-prices.json");
-  return applyPrices(registry, loadPrices({ cachePath, maxAgeMs, ...(opts.livePrices === true ? {} : opts.livePrices) }));
+  return applyPrices(registry, loadPrices({ cachePath, ...reuse, ...(opts.livePrices === true ? {} : opts.livePrices) }));
 }
 
-// In-run gate calls share one read per hour; the final accounting always reads again.
-const PHASE_PRICE_MAX_AGE_MS = 3600_000;
+// In-run gate calls share one read per hour and one failure per 5 min; the final accounting always reads again.
+const PHASE_PRICE_REUSE = { maxAgeMs: 3600_000, retryAfterMs: 300_000 };
 
 /** Which rates priced these model strings, for the telemetry record. */
 function describePrices(modelLists, registry) {
@@ -493,7 +493,7 @@ function resolvePhaseTranscripts(agentIds, { exclude, subagentsDir, projectsRoot
  * reach the gate as a measured $0.
  */
 export function phaseCost(agentIds, opts = {}) {
-  const registry = pricedRegistry(opts, PHASE_PRICE_MAX_AGE_MS);
+  const registry = pricedRegistry(opts, PHASE_PRICE_REUSE);
   const subagentsDir = opts.subagentsDir ||
     (opts.sessionTranscript ? sessionSubagentsDir(opts.sessionTranscript) : undefined);
   const requested = (Array.isArray(agentIds) ? agentIds : [agentIds]).filter(Boolean);
@@ -511,7 +511,8 @@ export function phaseCost(agentIds, opts = {}) {
   // Same rule as enrichTelemetry: a transcript whose model(s) are all unknown to
   // the registry is NOT a priced phase. Reporting it as `transcript` with a null
   // cost would claim a price it does not have.
-  if (r.cost_usd == null) return miss("unpriced-model");
+  const { price_source, unpriced } = describePrices([r.model], registry);
+  if (r.cost_usd == null) return { ...miss("unpriced-model"), price_source, unpriced_models: unpriced };
 
   return {
     resolved: true,
@@ -519,6 +520,8 @@ export function phaseCost(agentIds, opts = {}) {
     agent_id: ids,
     usage_source: "transcript",
     model: r.model,
+    price_source,
+    unpriced_models: unpriced,
     cost_usd: r.cost_usd,
     input_tokens: r.input_tokens,
     output_tokens: r.output_tokens,

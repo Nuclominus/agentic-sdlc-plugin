@@ -16,10 +16,10 @@ Anthropic publishes the pricing page as markdown (about 10 KB compressed, about 
 ## Decision
 
 1. `tools/usage/prices.mjs` reads the published page on every run. Rates resolve in this order: **the page → the last good copy → the shipped registry**. The copy lives in `<config-dir>/sdlc/model-prices.json`.
-2. The final accounting (`run finish`, `usage enrich`, the `Stop`-hook seal) always reads the page again. The per-phase gate (`phase-cost`) reuses a read less than an hour old, so a run does not refetch after each phase.
+2. The final accounting (`run finish`, `usage enrich`, the `Stop`-hook seal) always reads the page again. The per-phase gate (`phase-cost`) reuses a read less than an hour old, so a run does not refetch after each phase, and does not repeat a failed read for five minutes. One `seal-stale` call reads once for all the runs it seals. When a proxy variable is set the read goes through `curl`, because Node's `fetch` ignores it.
 3. Fetching only at the end was rejected: the cap gate runs between phases and would still be blind to an unknown model.
 4. A page that does not parse as the expected table is rejected whole and never overwrites the copy. A model repeated for a reason the parser does not know is dropped. No rate is guessed.
-5. Telemetry records `price_source`: where the rates came from, when they were read, and the rates used. A model with no price anywhere is named in a `WARN`.
+5. Telemetry records `price_source`: where the rates came from, when they were read, and the rates used. A model with no price anywhere is named in a `WARN`, and a phase that used one is `cap_gate_blind` even when the rest of it was priced.
 6. A model may carry a `long_prompt` rate, applied per call. Haiku 5.5 is priced this way.
 7. An explicit `--registry` prices strictly from that file. `SDLC_LIVE_PRICES=0` turns fetching off. Library callers are offline unless they pass `livePrices`.
 

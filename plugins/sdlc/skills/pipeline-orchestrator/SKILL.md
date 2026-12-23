@@ -1293,7 +1293,9 @@ Runs immediately after 3d-1, before 3d-2/3d-cap, for every completed phase or as
    `input_tokens`, `output_tokens`, `cached_input_tokens`, `cache_creation_tokens`, `billed_tokens`,
    `turns`, `peak_prefix_tokens`, `cache_pressure`, and set `usage_source: "transcript"`. Keep the
    envelope's `subagent_tokens` as recorded. Append every returned `agent_id` to
-   `CONTEXT.priced_agent_ids`.
+   `CONTEXT.priced_agent_ids`. When `unpriced_models` is non-empty, `cost_usd` covers only part of the
+   phase: also set `cap_gate_blind: true` and print
+   `WARN: phase cost is partial (no price for {unpriced_models}) — cost cap is blind for {phase}`.
 3. **On `resolved: false`, a non-zero exit, or no `node`** — keep 3d-1's envelope-derived values
    untouched, set `cap_gate_blind: true` on the phase entry, and print
    `WARN: phase cost unresolved ({reason}) — cost cap is blind for {phase}`. The cap gate then

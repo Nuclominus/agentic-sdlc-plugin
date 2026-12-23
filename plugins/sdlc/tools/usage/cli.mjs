@@ -63,6 +63,7 @@ if (cmd === "phase-cost") {
         livePrices: !opt("--registry"),
         projectsRoot: opt("--projects-root") || undefined,
       });
+      for (const w of priceWarnings(r)) console.error(w);
       if (jsonOut) {
         console.log(JSON.stringify({ command: "phase-cost", ok: true, ...r }));
       } else if (r.resolved) {

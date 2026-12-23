@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parsePricingPage, loadPrices, applyPrices, SOURCE_URL } from "../../../plugins/sdlc/tools/usage/prices.mjs";
+import { parsePricingPage, loadPrices, applyPrices, fetchPage, SOURCE_URL } from "../../../plugins/sdlc/tools/usage/prices.mjs";
 import { loadRegistry, lookupPricing, extractUsage, priceUsage, enrichTelemetry, phaseCost } from "../lib/usage.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -150,5 +150,34 @@ test("a run that mixes a priced and an unknown model names the unknown one", () 
   const r = run(["claude-opus-5-6", "claude-nova-9"]);
   const out = enrichTelemetry(r.runDir, { registryPath: REGISTRY, projectsRoot: r.projectsRoot });
   assert.deepEqual(out.unpriced_models, ["claude-nova-9"]);
+  const phase = phaseCost(r.id, { registryPath: REGISTRY, projectsRoot: r.projectsRoot });
+  assert.equal(phase.resolved, true);
+  assert.deepEqual(phase.unpriced_models, ["claude-nova-9"], "the cap gate must see that the cost is partial");
   assert.equal(out.price_source.source, "registry");
+});
+
+test("a failed read is not repeated within retryAfterMs, and a good read clears it", () => {
+  const cachePath = join(tmp(), "p.json");
+  let calls = 0;
+  const down = () => { calls += 1; throw new Error("offline"); };
+  loadPrices({ cachePath, now: T0, fetchText: down });
+  const again = loadPrices({ cachePath, now: T0 + 60_000, retryAfterMs: 300_000, fetchText: down });
+  assert.equal(calls, 1);
+  assert.equal(again.source, "registry");
+  assert.match(again.error, /offline/);
+  loadPrices({ cachePath, now: T0 + 60_000, fetchText: down });
+  loadPrices({ cachePath, now: T0 + 400_000, retryAfterMs: 300_000, fetchText: down });
+  assert.equal(calls, 3, "the final accounting and an expired mark both try again");
+  loadPrices({ cachePath, now: T0 + 410_000, fetchText: () => PAGE });
+  assert.equal(existsSync(`${cachePath}.failed`), false);
+});
+
+test("behind a proxy the page is read with curl, and without curl it falls back to fetch", () => {
+  const bin = tmp();
+  writeFileSync(join(bin, "curl"), '#!/bin/sh\necho "$HTTPS_PROXY $*"\n');
+  chmodSync(join(bin, "curl"), 0o755);
+  assert.match(fetchPage("https://x.test/p", { PATH: bin, HTTPS_PROXY: "http://proxy:1" }), /^http:\/\/proxy:1 .*https:\/\/x\.test\/p/);
+  assert.throws(() => fetchPage("http://127.0.0.1:9", { PATH: tmp(), HTTPS_PROXY: "http://proxy:1" }), /fetch failed|bad port/);
+  writeFileSync(join(bin, "curl"), '#!/bin/sh\necho "curl: (56) proxy refused" >&2\nexit 56\n');
+  assert.throws(() => fetchPage("https://x.test/p", { PATH: bin, HTTPS_PROXY: "http://proxy:1" }), /proxy refused/);
 });

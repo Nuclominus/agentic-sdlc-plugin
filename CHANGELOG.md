@@ -17,7 +17,7 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 ### Fixed
 
 - A phase that mixed a priced and an unknown model silently dropped the unknown share from its cost.
-  The model is now named in a `WARN`.
+  The model is now named in a `WARN`, and the cost-cap gate marks that phase `cap_gate_blind`.
 
 ### Changed
 

@@ -1,7 +1,7 @@
 // Current model prices for cost accounting (ADR-0054): the published pricing page, else the
 // last good copy of it, else the shipped registry. Never throws and never guesses a rate.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 export const SOURCE_URL = "https://platform.claude.com/docs/en/about-claude/pricing.md";
@@ -13,9 +13,16 @@ if (!r.ok) throw new Error("HTTP " + r.status);
 process.stdout.write(await r.text());`;
 
 // A child process, so the callers (and the Stop hook behind them) stay synchronous.
-function fetchPage(url) {
+export function fetchPage(url, env = process.env) {
+  // Node's fetch ignores the proxy variables; curl honours them, NO_PROXY included.
+  if (["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"].some((k) => env[k])) {
+    const c = spawnSync("curl", ["-fsSL", "--max-time", String(TIMEOUT_MS / 1000), url],
+      { encoding: "utf8", timeout: TIMEOUT_MS + 1000, maxBuffer: 8 * 1024 * 1024, env });
+    if (c.status === 0) return c.stdout;
+    if (c.error?.code !== "ENOENT") throw new Error(c.stderr?.trim().split("\n")[0] || c.error?.message || `curl exited ${c.status}`);
+  }
   const r = spawnSync(process.execPath, ["--input-type=module", "-e", FETCH, url],
-    { encoding: "utf8", timeout: TIMEOUT_MS + 1000, maxBuffer: 8 * 1024 * 1024 });
+    { encoding: "utf8", timeout: TIMEOUT_MS + 1000, maxBuffer: 8 * 1024 * 1024, env });
   if (r.error) throw r.error;
   if (r.status !== 0) throw new Error(/^\w*Error.*$/m.exec(r.stderr)?.[0] || `fetch exited ${r.status}`);
   return r.stdout;
@@ -79,6 +86,16 @@ function readCache(path) {
   } catch { return null; }
 }
 
+const failureMark = (cachePath) => `${cachePath}.failed`;
+
+function recentFailure(cachePath, now, withinMs) {
+  try {
+    const f = JSON.parse(readFileSync(failureMark(cachePath), "utf8"));
+    const age = now - Date.parse(f.at);
+    return age >= 0 && age < withinMs ? String(f.error) : null;
+  } catch { return null; }
+}
+
 function writeCache(path, data) {
   try {
     mkdirSync(dirname(path), { recursive: true });
@@ -92,17 +109,23 @@ function writeCache(path, data) {
  * `source`: "live" (read now, or within maxAgeMs), "cache" (the read failed; last good copy),
  * "registry" (neither; `models` is empty).
  */
-export function loadPrices({ cachePath, maxAgeMs = 0, now = Date.now(), fetchText = fetchPage } = {}) {
+export function loadPrices({ cachePath, maxAgeMs = 0, retryAfterMs = 0, now = Date.now(), fetchText = fetchPage } = {}) {
   const cached = readCache(cachePath);
   const age = cached ? now - Date.parse(cached.fetched_at) : NaN;
   if (age >= 0 && age < maxAgeMs) return { source: "live", fetched_at: cached.fetched_at, models: cached.models };
+  const fallback = (error) => (cached
+    ? { source: "cache", fetched_at: cached.fetched_at, models: cached.models, error }
+    : { source: "registry", fetched_at: null, models: {}, error });
+  const failed = recentFailure(cachePath, now, retryAfterMs);
+  if (failed) return fallback(failed);
   try {
     const fresh = { url: SOURCE_URL, fetched_at: new Date(now).toISOString(), models: parsePricingPage(fetchText(SOURCE_URL)) };
     writeCache(cachePath, fresh);
+    try { rmSync(failureMark(cachePath), { force: true }); } catch { /* it expires on its own */ }
     return { source: "live", fetched_at: fresh.fetched_at, models: fresh.models };
   } catch (e) {
-    if (cached) return { source: "cache", fetched_at: cached.fetched_at, models: cached.models, error: e.message };
-    return { source: "registry", fetched_at: null, models: {}, error: e.message };
+    writeCache(failureMark(cachePath), { at: new Date(now).toISOString(), error: e.message });
+    return fallback(e.message);
   }
 }
 
