@@ -48,6 +48,7 @@ total_cost_usd: tools/run/cli.mjs finish
 cache_hit_ratio: tools/run/cli.mjs finish
 orchestration_overhead: tools/run/cli.mjs finish
 cost_basis: tools/run/cli.mjs finish
+price_source: tools/run/cli.mjs finish
 plugin_version: tools/run/cli.mjs finish
 started_at: tools/run/cli.mjs finish
 completed_at: tools/run/cli.mjs finish

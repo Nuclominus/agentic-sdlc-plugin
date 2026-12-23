@@ -110,6 +110,7 @@ if (!["finish", "seal-stale", "resume-check", "loop", "delta"].includes(cmd)) {
   const r = sealStale(plansRoot, {
     maxAgeMs: Number.isFinite(hours) && hours > 0 ? hours * 3600 * 1000 : undefined,
     registryPath: opt("--registry") || undefined,
+    livePrices: !opt("--registry") && { maxAgeMs: 60_000, retryAfterMs: 60_000 },
     noReport: args.includes("--no-report"),
   });
   if (jsonOut) {
@@ -138,6 +139,7 @@ if (!["finish", "seal-stale", "resume-check", "loop", "delta"].includes(cmd)) {
       const r = finishRun(dir, {
         noReport: args.includes("--no-report"),
         registryPath: opt("--registry") || undefined,
+        livePrices: !opt("--registry"),
         projectsRoot: opt("--projects-root") || undefined,
       });
       if (jsonOut) {

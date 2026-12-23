@@ -19,6 +19,9 @@ commit (the provider's pricing page, the `claude-api` skill's model table, or `a
 Antigravity), with the date read. If you cannot confirm one, stop and ask — an unpriced model yields
 `cost_usd: null`, which is honest; a guessed price silently falsifies every cost report.
 
+Real runs are priced from the published page, not from here (ADR-0054). The registry still decides
+which id a tier maps to, what a dry run shows, and the price used when the page is unreachable.
+
 ## Steps
 
 0. **Preflight.** `git status --short` (stage specific paths, never `git add -A`; other work may be

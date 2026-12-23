@@ -198,6 +198,8 @@ test("one failing run does not abort the others", () => {
   assert.equal(r.sealed[0].run, "b");
 });
 
+// The spawned CLI and hook inherit this: no network, no write to the real config dir.
+process.env.SDLC_LIVE_PRICES = "0";
 const RUN_CLI = resolve(REPO, "plugins/sdlc/tools/run/cli.mjs");
 
 test("`seal-stale --json` seals from the CLI and reports what it did", () => {

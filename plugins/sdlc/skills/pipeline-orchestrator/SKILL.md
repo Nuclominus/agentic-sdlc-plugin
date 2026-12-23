@@ -1233,7 +1233,7 @@ diverge from the crashed one's partial work.
 MODELS = parse(Read("{SDLC_PLUGIN_ROOT}/config/models/{host}.yaml"))   # { provider, pipeline_tiers?: [...], models: [ { tag, model_id, pricing: { input, cached_input, output } }, ... ] }
 ```
 
-Resolve a tier to its concrete model ID via the `models[]` entry whose `tag` equals the declared tier. This registry is the single source of truth for model IDs **and pricing** — never hardcode either here.
+Resolve a tier to its concrete model ID via the `models[]` entry whose `tag` equals the declared tier. This registry is the single source of truth for model IDs — never hardcode one here. Never price anything from it yourself: 3d-1b and Step 5b do, at current published rates (ADR-0054).
 
 **3d-1. Capture per-phase telemetry** — record from the Agent tool result **only what nothing on
 disk can give back**. Everything priceable is read from the phase's own subagent transcript by
@@ -1251,7 +1251,7 @@ disk can give back**. Everything priceable is read from the phase's own subagent
 Then record:
 
 - `subagent_tokens` — when the envelope carries an aggregate (`<usage>subagent_tokens: N, tool_uses, duration_ms</usage>`, the ordinary shape on this harness), write `N` **verbatim** and set `usage_source: "subagent_aggregate"`. When the envelope carries no usage at all, omit the key and set `usage_source: "pending"`. Never split an aggregate into `input_tokens` / `output_tokens` / `cached_input_tokens`, and never estimate any of them from text length: those three come from the transcript in 3d-1b, and a fabricated number would be indistinguishable from a measured one.
-- `cost_usd: null` — always, here. Pricing is 3d-1b's job, from the transcript and the registry. A `null` reaching the cost cap is counted as `$0` and flagged `cap_gate_blind` (3d-1b point 3), which is the honest signal; a guessed price would silence it.
+- `cost_usd: null` — always, here. Pricing is 3d-1b's job, from the transcript. A `null` reaching the cost cap is counted as `$0` and flagged `cap_gate_blind` (3d-1b point 3), which is the honest signal; a guessed price would silence it.
 - `model` — the full model ID, derived from the agent's declared `model:` tier by resolving it against the model registry loaded in 3d-0 (`MODELS.models[].model_id` where `tag` == the tier). The tier is the authoritative value because the PreToolUse hook enforces it at dispatch time; this mapping exists solely so telemetry/cost records the concrete model. **Do not** read this from the Agent result envelope (it is not exposed there).
 - `compact_summary_chars` — `len(CONTEXT.{phase}_output)`. The limit is ~4 chars per token of the budget the dispatched agent was given: 12000 chars when the phase runs `developer` (≤3K tokens — development, remediation), 8000 chars for every other phase (≤2K tokens). If `compact_summary_chars` exceeds it, record `compact_handoff_violation: true` and emit a one-line warning to stderr: `WARN: {phase} compact summary exceeded budget ({chars} chars > {limit})`. Do not abort — the violation is recorded for post-run analysis.
 - For aspect-aware phase fan-out, push one entry **per aspect** into `phases[]` with `phase: "{phase_name}"` and `aspect: "{aspect}"` set; aspect-agnostic phases omit `aspect`.
@@ -1293,7 +1293,9 @@ Runs immediately after 3d-1, before 3d-2/3d-cap, for every completed phase or as
    `input_tokens`, `output_tokens`, `cached_input_tokens`, `cache_creation_tokens`, `billed_tokens`,
    `turns`, `peak_prefix_tokens`, `cache_pressure`, and set `usage_source: "transcript"`. Keep the
    envelope's `subagent_tokens` as recorded. Append every returned `agent_id` to
-   `CONTEXT.priced_agent_ids`.
+   `CONTEXT.priced_agent_ids`. When `unpriced_models` is non-empty, `cost_usd` covers only part of the
+   phase: also set `cap_gate_blind: true` and print
+   `WARN: phase cost is partial (no price for {unpriced_models}) — cost cap is blind for {phase}`.
 3. **On `resolved: false`, a non-zero exit, or no `node`** — keep 3d-1's envelope-derived values
    untouched, set `cap_gate_blind: true` on the phase entry, and print
    `WARN: phase cost unresolved ({reason}) — cost cap is blind for {phase}`. The cap gate then
@@ -1771,7 +1773,7 @@ their checkpoints, not lost). Then write `docs/plans/{task_slug}/_telemetry.json
       "phase": "business_analysis",
       "aspect": null,
       "agent": "business-analyst",
-      "model": "claude-opus-5-5",
+      "model": "claude-opus-5-6",
       "status": "completed",
       "agent_id": "ac70de3f30beff161",
       "subagent_tokens": 73206,

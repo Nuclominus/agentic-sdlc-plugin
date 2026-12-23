@@ -231,6 +231,18 @@
               "type": "number",
               "minimum": 0
             },
+            "long_prompt": {
+              "type": "object",
+              "description": "Rates for a call whose prompt (uncached input + cache reads + cache writes) is longer than above_tokens. Applied per call, never to a phase total.",
+              "additionalProperties": false,
+              "required": ["above_tokens", "input", "cached_input", "output"],
+              "properties": {
+                "above_tokens": { "type": "integer", "minimum": 1 },
+                "input": { "type": "number", "minimum": 0 },
+                "cached_input": { "type": "number", "minimum": 0 },
+                "output": { "type": "number", "minimum": 0 }
+              }
+            },
             "note": {
               "type": "string",
               "description": "Optional annotation, e.g. a time-limited intro price and its expiry."
