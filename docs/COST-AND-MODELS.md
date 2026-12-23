@@ -30,7 +30,7 @@ Every agent declares its `model:` tier in frontmatter; the pipeline guarantees t
 
 > The `Agent` tool's `model` parameter accepts the **short tier name only** (`opus` / `sonnet` / `haiku` / `fable`). Passing a full model ID raises `InputValidationError`, so both layers enforce the tier verbatim. The tier → model-ID resolution is used **only** for telemetry/cost accounting (orchestrator Step 3d-1), never for dispatch.
 
-**Tier → model ID (telemetry/cost only):** concrete model IDs are defined once in the model registry [`plugins/sdlc/config/models.json`](../plugins/sdlc/config/models.json) — the single source of truth. Bump a model there, not here.
+**Tier → model ID (telemetry/cost only):** concrete model IDs are defined once in the model registry [`plugins/sdlc/config/models/claude.yaml`](../plugins/sdlc/config/models/claude.yaml) — the single source of truth. Bump a model there, not here.
 
 ## Cost Optimization: model + effort
 
@@ -72,7 +72,7 @@ Cost figures are an **estimate** (per-tier baseline token counts × model-regist
 measurement. In headless mode a machine-readable JSON line is also written to stdout.
 
 The baselines live in the model registry
-([`plugins/sdlc/config/models.json`](../plugins/sdlc/config/models.json), key
+([`plugins/sdlc/config/models/claude.yaml`](../plugins/sdlc/config/models/claude.yaml), key
 `estimation_baselines`) alongside pricing, and are priced with the **same formula** as real
 transcript cost — an estimate and an actual differ only in their token counts, never in how those
 tokens are valued.
@@ -103,6 +103,14 @@ see `$0` for every phase and never fire (ADR-0011). Telemetry records `cost_cap_
 | `exceeded-continued` | you approved continuing past the cap, or a self-heal loop was stopped by it |
 | `exceeded-aborted` | you aborted, or a headless run halted at the cap |
 | `exceeded-undetected` | the run went over cap **without the gate catching it**. Written after the fact by cost enrichment, alongside `cap_breach_usd` (phase spend minus cap). Two causes — if any phase carries `cap_gate_blind`, it could not be priced in-run and counted as `$0` (a real gate failure); if none does, the overage landed on the last dispatch, where the gate has nothing left to stop, which usually means the cap is sized below one phase's real cost |
+
+**Where the rates come from.** A real run is priced at the rates Anthropic publishes that day, so a
+newly released model needs no plugin update. The tool reads the public
+[pricing page](https://platform.claude.com/docs/en/about-claude/pricing) (a plain request, no tokens,
+nothing about your project is sent) and keeps the last good copy in
+`<config-dir>/sdlc/model-prices.json`. If the page cannot be read, it uses that copy, then the shipped
+registry, and prints a `WARN`. `price_source` in `_telemetry.json` records the source, the date and
+the rates used. Set `SDLC_LIVE_PRICES=0` to never fetch. `--dry-run` previews always use the registry.
 
 A `cap_status` is only worth as much as the pricing behind it. It is written by the in-run gate,
 which counts an unpriceable phase as `$0`; end-of-run enrichment is what turns it into a verdict by

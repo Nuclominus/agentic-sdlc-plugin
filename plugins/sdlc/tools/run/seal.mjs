@@ -93,6 +93,7 @@ export function findSealable(plansRoot, opts = {}) {
  * @param {number}  [opts.maxAgeMs]
  * @param {boolean} [opts.noReport]
  * @param {string}  [opts.registryPath]     models.json override
+ * @param {boolean} [opts.livePrices]       forwarded to finishRun
  * @param {string}  [opts.transcriptsRoot]  forwarded as finishRun's `projectsRoot`
  * @param {Function}[opts.finish]           TEST SEAM — replaces finishRun
  */
@@ -112,6 +113,7 @@ export function sealStale(plansRoot, opts = {}) {
         sealedBy: "stop-hook",
         noReport: opts.noReport,
         registryPath: opts.registryPath,
+        livePrices: opts.livePrices,
         projectsRoot: opts.transcriptsRoot,
       });
       sealed.push({

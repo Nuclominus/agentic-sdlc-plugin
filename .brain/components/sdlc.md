@@ -163,11 +163,10 @@ knowing before reading any report:
   and sibling runs' phase agents are excluded by id — so runs chained in one session do not re-bill
   each other. `orchestration_overhead.window.source` says whether it was windowed at all
   ([[decisions/ADR-0041-nested-subagents-share-the-run-window]]).
-- `cost_usd` is only as current as `config/models.json`. A tier whose `model_id` lags the model
-  actually serving sessions prices every phase on that tier to `null` — silently, because enrichment
-  reports it as a missing transcript (open follow-up from #137). When a new model generation ships,
-  repoint the tier in the registry first; twice now (#137, and the July `opus` repoint) that was the
-  whole fix.
+- `cost_usd` uses the rates Anthropic publishes at the time of the run, then the last good copy, then
+  the shipped registry; `price_source` in telemetry says which. A tier whose `model_id` lags the model
+  actually serving sessions no longer unprices its phases, but it still skews dry-run previews
+  ([[decisions/ADR-0054-runs-are-priced-at-current-published-rates]]).
 
 ## Decisions
 - [[decisions/ADR-0001-stack-provider-pattern]]
@@ -180,6 +179,7 @@ knowing before reading any report:
 - [[decisions/ADR-0044-docs-repo-submodule-with-local-landing]]
 - [[decisions/ADR-0048-pr-landing-mode]]
 - [[decisions/ADR-0049-pr-docs-first-landing-mode]]
+- [[decisions/ADR-0054-runs-are-priced-at-current-published-rates]]
 
 ## Change history
 _Backlinks from `changes/` accumulate here._

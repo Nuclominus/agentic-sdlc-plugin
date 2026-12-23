@@ -8,7 +8,7 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { sealRunClock, isoSeconds } from "./clock.mjs";
-import { enrichTelemetry } from "../usage/usage.mjs";
+import { enrichTelemetry, priceWarnings } from "../usage/usage.mjs";
 import { renderReportFile } from "../report/report.mjs";
 import { auditRunSkillScope } from "../usage/skill-scope.mjs";
 import { resolveSkillScope } from "../resolve/plan.mjs";
@@ -30,6 +30,7 @@ function projectRootOf(runDir) {
  * @param {number} [opts.now]           epoch ms; injected by tests
  * @param {boolean} [opts.noReport]     skip the HTML render only
  * @param {string} [opts.registryPath]  models.json override
+ * @param {boolean} [opts.livePrices]   price at the currently published rates (ADR-0054)
  * @param {string} [opts.projectsRoot]  transcript root override
  * @param {"orchestrator"|"stop-hook"} [opts.sealedBy]  who is sealing; default "orchestrator"
  * @param {Function} [opts.enrich]        TEST SEAM — replaces enrichTelemetry
@@ -49,7 +50,7 @@ export function finishRun(runDir, opts = {}) {
 
   const warnings = [];
   const enrichFn = opts.enrich || ((dir) => enrichTelemetry(dir, {
-    registryPath: opts.registryPath, projectsRoot: opts.projectsRoot }));
+    registryPath: opts.registryPath, livePrices: opts.livePrices, projectsRoot: opts.projectsRoot }));
   const renderFn = opts.renderReport || ((dir) => renderReportFile(dir));
 
   // 1. Clock — first, so enrichment's overhead window is right on the first pass
@@ -68,6 +69,7 @@ export function finishRun(runDir, opts = {}) {
   try {
     const r = enrichFn(runDir);
     enrich = { ok: true, ...r };
+    warnings.push(...priceWarnings(r));
     if (r.timestamps_corrected) {
       const d = r.timestamps_corrected;
       warnings.push(`WARN: started_at was ${d.from} but the machine anchor says ${d.to}` +

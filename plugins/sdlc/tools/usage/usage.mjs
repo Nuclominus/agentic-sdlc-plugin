@@ -25,6 +25,7 @@ import { join, dirname, basename } from "node:path";
 import { homedir } from "node:os";
 import { parseYaml } from "../resolve/yaml.mjs";
 import { resolveHost } from "../resolve/host.mjs";
+import { applyPrices, loadPrices } from "./prices.mjs";
 
 // ── config dir ──────────────────────────────────────────────────────────────
 
@@ -70,6 +71,32 @@ export function loadRegistry(explicitPath) {
   return { byId, multipliers, raw, path };
 }
 
+/**
+ * The registry an accounting call prices with. `opts.livePrices` (true, or loadPrices options)
+ * overlays the published prices; the CLIs set it, a library caller stays offline by default.
+ */
+function pricedRegistry(opts, maxAgeMs = 0) {
+  if (opts.registry) return opts.registry;
+  const registry = loadRegistry(opts.registryPath);
+  const off = process.env.SDLC_LIVE_PRICES === "0" || registry.raw.provider !== "anthropic";
+  if (!opts.livePrices || off) return registry;
+  const cachePath = join(claudeConfigDir(), "sdlc", "model-prices.json");
+  return applyPrices(registry, loadPrices({ cachePath, maxAgeMs, ...(opts.livePrices === true ? {} : opts.livePrices) }));
+}
+
+// In-run gate calls share one read per hour; the final accounting always reads again.
+const PHASE_PRICE_MAX_AGE_MS = 3600_000;
+
+/** Which rates priced these model strings, for the telemetry record. */
+function describePrices(modelLists, registry) {
+  const rates = {}, unpriced = [];
+  for (const id of new Set(modelLists.filter(Boolean).flatMap((m) => m.split(", ")))) {
+    const p = lookupPricing(id, registry);
+    if (p && p.input != null) rates[id] = p; else unpriced.push(id);
+  }
+  return { price_source: { ...(registry.price_source || { source: "registry" }), rates }, unpriced };
+}
+
 function findRegistry() {
   // Prefer the shipped copy next to this file's plugin, then the plugin cache.
   const own = dirname(dirname(new URL(".", import.meta.url).pathname));
@@ -92,14 +119,21 @@ export const CACHE_PRESSURE_PEAK_TOKENS = 80_000;
  * Sum the real usage split from one transcript JSONL (a subagent's, or a main
  * session's). `onlyMainLoop` keeps only non-sidechain assistant turns (used to
  * price the orchestrator's own turns from a session transcript). Returns a map
- * of model_id -> usage totals, plus a `combined` roll-up.
+ * of model_id -> usage totals, plus a `combined` roll-up. With `registry`, a model priced by
+ * prompt length also gets `long_prompt`: the share of its totals from calls over the bound.
  */
-export function extractUsage(jsonlPath, { onlyMainLoop = false, since, until } = {}) {
+export function extractUsage(jsonlPath, { onlyMainLoop = false, since, until, registry } = {}) {
   const s = since ? Date.parse(since) : null;
   const u0 = until ? Date.parse(until) : null;
   const byModel = {};
   const add = (model, u) => {
     const t = (byModel[model] ||= zeroUsage());
+    addTo(t, u);
+    const bound = registry && lookupPricing(model, registry)?.long_prompt?.above_tokens;
+    const prompt = num(u.input_tokens) + num(u.cache_read_input_tokens) + num(u.cache_creation_input_tokens);
+    if (bound && prompt > bound) addTo((t.long_prompt ||= zeroUsage()), u);
+  };
+  const addTo = (t, u) => {
     t.input_tokens += num(u.input_tokens);
     t.output_tokens += num(u.output_tokens);
     t.cache_read_tokens += num(u.cache_read_input_tokens);
@@ -211,6 +245,15 @@ export function lookupPricing(modelId, registry) {
 export function priceUsage(u, modelId, registry) {
   const P = lookupPricing(modelId, registry);
   if (!P || P.input == null) return null;
+  if (P.long_prompt && u.long_prompt) {
+    const long = u.long_prompt;
+    const rest = Object.fromEntries(Object.keys(long).map((k) => [k, u[k] - long[k]]));
+    return priceAt(rest, P, registry) + priceAt(long, P.long_prompt, registry);
+  }
+  return priceAt(u, P, registry);
+}
+
+function priceAt(u, P, registry) {
   const cachedRate = P.cached_input != null ? P.cached_input : P.input * 0.1;
   const m5 = registry.multipliers.ephemeral_5m ?? 1.25;
   const m1 = registry.multipliers.ephemeral_1h ?? 2.0;
@@ -234,7 +277,7 @@ export function priceTranscripts(paths, registry, window = {}) {
   let cost = 0, anyPriced = false, unpriced = 0;
   const models = new Set();
   for (const p of paths) {
-    const { byModel } = extractUsage(p, window);
+    const { byModel } = extractUsage(p, { ...window, registry });
     for (const [model, u] of Object.entries(byModel)) {
       models.add(model);
       for (const k of Object.keys(total)) total[k] = k === "peak_prefix_tokens" ? Math.max(total[k], u[k]) : total[k] + u[k];
@@ -450,7 +493,7 @@ function resolvePhaseTranscripts(agentIds, { exclude, subagentsDir, projectsRoot
  * reach the gate as a measured $0.
  */
 export function phaseCost(agentIds, opts = {}) {
-  const registry = opts.registry || loadRegistry(opts.registryPath);
+  const registry = pricedRegistry(opts, PHASE_PRICE_MAX_AGE_MS);
   const subagentsDir = opts.subagentsDir ||
     (opts.sessionTranscript ? sessionSubagentsDir(opts.sessionTranscript) : undefined);
   const requested = (Array.isArray(agentIds) ? agentIds : [agentIds]).filter(Boolean);
@@ -508,9 +551,9 @@ export function phaseCost(agentIds, opts = {}) {
  * that bound could not be applied.
  */
 export function enrichTelemetry(runDir, opts = {}) {
-  const registry = opts.registry || loadRegistry(opts.registryPath);
   const telPath = join(runDir, "_telemetry.json");
   if (!existsSync(telPath)) throw new Error(`no _telemetry.json in ${runDir}`);
+  const registry = pricedRegistry(opts);
   const tel = JSON.parse(readFileSync(telPath, "utf8"));
   const phases = tel.phases || [];
 
@@ -551,7 +594,7 @@ export function enrichTelemetry(runDir, opts = {}) {
     }
   }
 
-  const enriched = [], skipped = [];
+  const enriched = [], skipped = [], usedModels = [];
   const pricedIds = new Set();   // a subagent transcript is priced for at most one phase
   let firstResolved = null;
   for (const p of phases) {
@@ -578,6 +621,7 @@ export function enrichTelemetry(runDir, opts = {}) {
     for (const id of usedIds) pricedIds.add(id);
     if (!firstResolved) firstResolved = paths[0];
     const r = priceTranscripts(paths, registry);
+    usedModels.push(r.model);
     // A resolved transcript whose model(s) are ALL unpriced (unknown even after
     // lookupPricing's normalisation) must not be reported as usage_source:
     // "transcript" with a null cost_usd — that pairing claims a priced
@@ -605,7 +649,8 @@ export function enrichTelemetry(runDir, opts = {}) {
   // cost_basis:"transcript". Leave the file untouched and report the skip so the
   // caller can surface it instead of silently reporting $0.00.
   if (!enriched.length) {
-    return { telPath, enriched, skipped, total_cost_usd: tel.total_cost_usd ?? null,
+    const { price_source, unpriced } = describePrices(usedModels, registry);
+    return { telPath, price_source, unpriced_models: unpriced, enriched, skipped, total_cost_usd: tel.total_cost_usd ?? null,
       overhead_cost_usd: null, overhead_window_fallback: false, overhead_window_missing: false,
       session_mismatch: sessionMismatch, skipped_all: true };
   }
@@ -668,6 +713,7 @@ export function enrichTelemetry(runDir, opts = {}) {
       window: { source, since: win.since ?? null, until: win.until ?? null },
     };
     tel.orchestration_overhead = overhead;
+    usedModels.push(main.model, nested.model);
   }
 
   // Correct the run window against the machine anchor. Done AFTER overhead pricing, which
@@ -685,6 +731,8 @@ export function enrichTelemetry(runDir, opts = {}) {
   const denom = tel.total_input_tokens + tel.total_cached_input_tokens;
   tel.cache_hit_ratio = denom > 0 ? Math.round((tel.total_cached_input_tokens / denom) * 100) / 100 : null;
   tel.cost_basis = "transcript";
+  const { price_source, unpriced } = describePrices(usedModels, registry);
+  tel.price_source = price_source;
   reconcileCapStatus(tel, phaseCostSum);
 
   // Rides the success path only: the zero-resolve branch above returns early
@@ -694,7 +742,7 @@ export function enrichTelemetry(runDir, opts = {}) {
   if (pv) tel.plugin_version = pv;
 
   writeFileSync(telPath, JSON.stringify(tel, null, 2) + "\n");
-  return { telPath, enriched, skipped, total_cost_usd: tel.total_cost_usd,
+  return { telPath, enriched, skipped, total_cost_usd: tel.total_cost_usd, price_source, unpriced_models: unpriced,
     overhead_cost_usd: overhead ? overhead.cost_usd : null, overhead_window_fallback: overheadWindowFallback,
     overhead_window_missing: overheadWindowMissing,
     session_mismatch: sessionMismatch, timestamps_corrected: timestampsCorrected,
@@ -828,7 +876,7 @@ function reconcileRunWindow(tel, win) {
 }
 
 function priceMainLoop(sessionTranscriptPath, registry, window = {}) {
-  const { byModel } = extractUsage(sessionTranscriptPath, { onlyMainLoop: true, ...window });
+  const { byModel } = extractUsage(sessionTranscriptPath, { onlyMainLoop: true, ...window, registry });
   const total = zeroUsage();
   let cost = 0, anyPriced = false;
   const models = new Set();
@@ -879,5 +927,19 @@ function globJsonl(root, re, depth = 6) {
     }
   };
   walk(root, depth);
+  return out;
+}
+
+/** What a reader must know about the rates behind an enrich result; empty when they are current. */
+export function priceWarnings(r) {
+  const out = [];
+  const src = r.price_source;
+  if (r.unpriced_models?.length) {
+    out.push(`WARN: no price for ${r.unpriced_models.join(", ")} — its tokens are missing from the cost`);
+  }
+  if (src?.error) {
+    out.push(`WARN: current prices unavailable (${src.error}) — priced from ` +
+      (src.source === "cache" ? `the copy read ${src.fetched_at}` : "the shipped registry"));
+  }
   return out;
 }

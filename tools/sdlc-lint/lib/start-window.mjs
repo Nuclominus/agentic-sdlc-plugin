@@ -146,7 +146,7 @@ export function priceWindow(sessionPaths, since, until, registry) {
   // report one name and leave the other invisible.
   const unpriced = new Set();
   for (const p of sessionPaths) {
-    const { byModel } = extractUsage(p, { onlyMainLoop: true, since, until });
+    const { byModel } = extractUsage(p, { onlyMainLoop: true, since, until, registry });
     for (const [model, u] of Object.entries(byModel)) {
       turns += u.turns;
       cacheRead += u.cache_read_tokens;

@@ -4,6 +4,29 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 ## [Unreleased]
 
+`sdlc` `3.8.1` → `3.9.0`.
+
+### Added
+
+- **Runs are priced at the rates Anthropic publishes that day** (ADR-0054). Cost accounting reads the
+  public pricing page, falls back to the last good copy, then to the shipped registry, so a newly
+  released model no longer reads as unpriced or slips past the cost cap. `_telemetry.json` gains
+  `price_source`. `SDLC_LIVE_PRICES=0` turns the request off; `--dry-run` still uses the registry.
+- Models priced by prompt length: Haiku 5.5 calls over 100K tokens are now charged their higher rate.
+
+### Fixed
+
+- A phase that mixed a priced and an unknown model silently dropped the unknown share from its cost.
+  The model is now named in a `WARN`.
+
+### Changed
+
+- **Model registry: the `opus`, `sonnet` and `fable` tiers move to Claude Opus 5.6, Sonnet 5.6 and
+  Fable 5.2** (ADR-0053). Opus and Sonnet keep their 5.5 prices; Fable drops from $10 / $0.25 / $50
+  to $8 / $0.20 / $40 per MTok (input / cached / output). The reference `mythos` entry moves to
+  Mythos 5.2 at the same rates as Fable 5.2. The previous ids stay as pin-only entries, so recorded
+  runs keep pricing. All other rates were re-read and are unchanged.
+
 ## [4.7.4] — 2026-12-14
 
 `sdlc` `3.8.0` → `3.8.1` (patch: replacement code PR lookup in both PR landing modes; harness

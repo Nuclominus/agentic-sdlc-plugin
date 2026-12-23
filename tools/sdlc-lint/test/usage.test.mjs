@@ -874,14 +874,14 @@ test("every pipeline tier resolves to exactly one registry entry with the expect
   for (const tier of reg.raw.pipeline_tiers) assert.ok(TIER_MODEL[tier], `tier ${tier} has no registry entry`);
   assert.deepEqual(
     Object.fromEntries(reg.raw.pipeline_tiers.map((t) => [t, TIER_MODEL[t]])),
-    { opus: "claude-opus-5-5", sonnet: "claude-sonnet-5-5", haiku: "claude-haiku-4-5-20251001", fable: "claude-fable-5-1" },
+    { opus: "claude-opus-5-6", sonnet: "claude-sonnet-5-6", haiku: "claude-haiku-4-5-20251001", fable: "claude-fable-5-2" },
   );
 });
 
 // The model each median was MEASURED on. A tier repointed to a cheaper/dearer model keeps its
 // token shape but not its dollar figure, so the drift check prices the baseline at the
-// measured-on model — `opus` was measured on claude-opus-5 before the tier moved to 5.5.
-// This validates the TOKEN shape only. It says nothing about how Opus 5.5 behaves: no run
+// measured-on model — `opus` was measured on claude-opus-5 before the tier moved to 5.5, then 5.6.
+// This validates the TOKEN shape only. It says nothing about how Opus 5.6 behaves: no run
 // has been measured on it, so the opus baseline is provisional (see claude.yaml).
 const MEASURED_ON = { opus: "claude-opus-5", sonnet: "claude-sonnet-5" };
 
@@ -934,10 +934,10 @@ test("fable has a baseline despite no measured run, priced at its own rates", ()
   assert.deepEqual(b.fable, b.opus, "fable documents its opus-shaped inheritance");
   // Same tokens, dearer tier → a strictly higher row than opus.
   assert.ok(estimateRow("fable", reg) > estimateRow("opus", reg));
-  // Pinned: Fable 5.1 at $10 / $0.25 (0.025x cache read) / $50 on the opus shape. A `>`
-  // alone held for both claude-fable-5 ($1.889) and claude-fable-5-1 ($1.387), so it
+  // Pinned: Fable 5.2 at $8 / $0.20 (0.025x cache read) / $40 on the opus shape. A `>`
+  // alone also holds for claude-fable-5 ($1.889) and claude-fable-5-1 ($1.387), so it
   // could not catch a wrong cached_input.
-  assert.ok(Math.abs(estimateRow("fable", reg) - 1.38655) < 1e-6, `fable row ${estimateRow("fable", reg)}`);
+  assert.ok(Math.abs(estimateRow("fable", reg) - 1.10924) < 1e-6, `fable row ${estimateRow("fable", reg)}`);
 });
 
 const PLUGIN_MANIFEST = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..",
@@ -980,6 +980,13 @@ test("deriveDispatchMap carries the tool_use id, so a consumer can join it to a 
   const dm = deriveDispatchMap(sess);
   assert.equal(dm[0].id, "tu-1");
   assert.equal(dm[0].agent_id, "bc70de3f30beff162");
+});
+
+test("models the tiers moved off keep pricing recorded runs", () => {
+  assert.deepEqual(reg.byId.get("claude-opus-5-5"), { input: 4, cached_input: 0.2, output: 20 });
+  assert.deepEqual(reg.byId.get("claude-sonnet-5-5"), { input: 2, cached_input: 0.1, output: 10 });
+  assert.deepEqual(reg.byId.get("claude-fable-5-1"), { input: 10, cached_input: 0.25, output: 50 });
+  assert.deepEqual(reg.byId.get("claude-mythos-5-1"), { input: 10, cached_input: 0.25, output: 50 });
 });
 
 test("sonnet 5.5 bills cache reads at 0.05x input; haiku 5.5 is pin-only", () => {

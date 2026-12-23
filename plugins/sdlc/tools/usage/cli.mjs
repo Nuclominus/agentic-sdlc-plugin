@@ -10,7 +10,7 @@
 // the sibling module only — no ajv/yaml, so no node_modules on a consumer install.
 import { resolve, join } from "node:path";
 import { existsSync } from "node:fs";
-import { enrichTelemetry, phaseCost } from "./usage.mjs";
+import { enrichTelemetry, phaseCost, priceWarnings } from "./usage.mjs";
 import { resolveHost, hasTranscriptCost } from "../resolve/host.mjs";
 
 const args = process.argv.slice(2);
@@ -60,6 +60,7 @@ if (cmd === "phase-cost") {
         exclude: list(opt("--exclude")),
         sessionTranscript: session ? resolve(root, session) : undefined,
         registryPath: opt("--registry") || undefined,
+        livePrices: !opt("--registry"),
         projectsRoot: opt("--projects-root") || undefined,
       });
       if (jsonOut) {
@@ -90,6 +91,7 @@ if (cmd === "phase-cost") {
       const r = enrichTelemetry(dir, {
         sessionTranscript: session ? resolve(root, session) : undefined,
         registryPath: opt("--registry") || undefined,
+        livePrices: !opt("--registry"),
         projectsRoot: opt("--projects-root") || undefined,
       });
       if (jsonOut) {
@@ -98,6 +100,7 @@ if (cmd === "phase-cost") {
         console.log(`enrich: ${r.telPath}`);
         console.log(`  enriched: ${r.enriched.join(", ") || "(none)"}`);
         if (r.skipped.length) console.log(`  skipped (no transcript): ${r.skipped.join(", ")}`);
+        for (const w of priceWarnings(r)) console.error(w);
         if (r.timestamps_corrected) {
           const d = r.timestamps_corrected;
           console.error(`WARN: started_at was ${d.from} but the machine anchor says ${d.to}` +
