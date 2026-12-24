@@ -310,6 +310,7 @@ export function priceTranscripts(paths, registry, window = {}) {
  *   2. <config-dir>/projects/<cwd>/<session>/subagents/agent-<id>.jsonl (session-nested)
  *   3. <config-dir>/projects/<cwd>/subagents/agent-<id>.jsonl (flat)
  * where <config-dir> is claudeConfigDir() — NOT unconditionally the home default.
+ * A copy whose parent session transcript is missing is used only when no other exists.
  */
 export function findAgentTranscript(agentId, { subagentsDir, projectsRoot } = {}) {
   const name = `agent-${agentId}.jsonl`;
@@ -319,7 +320,11 @@ export function findAgentTranscript(agentId, { subagentsDir, projectsRoot } = {}
   }
   const root = projectsRoot || join(claudeConfigDir(), "projects");
   const hits = globJsonl(root, new RegExp(`/subagents/${name.replace(/[.]/g, "\\.")}$`));
-  return hits[0] || null;
+  return hits.find((p) => existsSync(parentSession(p))) || hits[0] || null;
+}
+
+function parentSession(agentTranscriptPath) {
+  return `${dirname(dirname(agentTranscriptPath))}.jsonl`;
 }
 
 /**
@@ -440,6 +445,9 @@ export function deriveDispatchMap(sessionTranscriptPath) {
       if (!b || typeof b !== "object") continue;
       if (b.type === "tool_use" && b.name === "Agent") {
         const inp = b.input || {};
+        // `api-request-blob` lines replay earlier dispatches with the same id and no timestamp.
+        const seen = uses.get(b.id);
+        if (seen) { seen.timestamp ??= d.timestamp || null; continue; }
         uses.set(b.id, { subagent_type: inp.subagent_type || null, description: inp.description || "", timestamp: d.timestamp || null });
         order.push(b.id);
       } else if (b.type === "tool_result" && b.tool_use_id) {
@@ -467,7 +475,7 @@ export function deriveDispatchMap(sessionTranscriptPath) {
  */
 function resolvePhaseTranscripts(agentIds, { exclude, subagentsDir, projectsRoot } = {}) {
   const skip = exclude instanceof Set ? exclude : new Set(exclude || []);
-  const resolved = (Array.isArray(agentIds) ? agentIds : [agentIds])
+  const resolved = [...new Set(Array.isArray(agentIds) ? agentIds : [agentIds])]
     .filter(Boolean)
     .filter((id) => !skip.has(id))
     .map((id) => ({ id, path: findAgentTranscript(id, { subagentsDir, projectsRoot }) }))
@@ -622,7 +630,7 @@ export function enrichTelemetry(runDir, opts = {}) {
     });
     if (!paths.length) { skipped.push(p.phase); continue; }
     for (const id of usedIds) pricedIds.add(id);
-    if (!firstResolved) firstResolved = paths[0];
+    firstResolved ??= paths.find((path) => existsSync(parentSession(path))) ?? null;
     const r = priceTranscripts(paths, registry);
     usedModels.push(r.model);
     // A resolved transcript whose model(s) are ALL unpriced (unknown even after
@@ -654,7 +662,7 @@ export function enrichTelemetry(runDir, opts = {}) {
   if (!enriched.length) {
     const { price_source, unpriced } = describePrices(usedModels, registry);
     return { telPath, price_source, unpriced_models: unpriced, enriched, skipped, total_cost_usd: tel.total_cost_usd ?? null,
-      overhead_cost_usd: null, overhead_window_fallback: false, overhead_window_missing: false,
+      overhead_cost_usd: null, overhead_missing: false, overhead_window_fallback: false, overhead_window_missing: false,
       session_mismatch: sessionMismatch, skipped_all: true };
   }
 
@@ -664,9 +672,8 @@ export function enrichTelemetry(runDir, opts = {}) {
   // get overhead without the orchestrator having to know its own transcript path.
   let sessionTranscript = sessionArg;
   if (!sessionTranscript && firstResolved) {
-    subagentsDir = subagentsDir || dirname(firstResolved);
-    const cand = `${dirname(subagentsDir)}.jsonl`;
-    if (existsSync(cand)) sessionTranscript = cand;
+    subagentsDir = dirname(firstResolved);
+    sessionTranscript = parentSession(firstResolved);
   }
 
   // Orchestration overhead = orchestrator main-loop turns + non-phase/nested subagents.
@@ -746,7 +753,7 @@ export function enrichTelemetry(runDir, opts = {}) {
 
   writeFileSync(telPath, JSON.stringify(tel, null, 2) + "\n");
   return { telPath, enriched, skipped, total_cost_usd: tel.total_cost_usd, price_source, unpriced_models: unpriced,
-    overhead_cost_usd: overhead ? overhead.cost_usd : null, overhead_window_fallback: overheadWindowFallback,
+    overhead_cost_usd: overhead ? overhead.cost_usd : null, overhead_missing: !overhead, overhead_window_fallback: overheadWindowFallback,
     overhead_window_missing: overheadWindowMissing,
     session_mismatch: sessionMismatch, timestamps_corrected: timestampsCorrected,
     cap_breach_usd: tel.cap_breach_usd ?? null, cap_status: tel.cap_status ?? null };
@@ -933,12 +940,15 @@ function globJsonl(root, re, depth = 6) {
   return out;
 }
 
-/** What a reader must know about the rates behind an enrich result; empty when they are current. */
+/** What a reader must know about the prices behind an enrich result; empty when they are current and complete. */
 export function priceWarnings(r) {
   const out = [];
   const src = r.price_source;
   if (r.unpriced_models?.length) {
     out.push(`WARN: no price for ${r.unpriced_models.join(", ")} — its tokens are missing from the cost`);
+  }
+  if (r.overhead_missing) {
+    out.push("WARN: orchestration overhead is missing from the total — no session transcript found for this run's agents");
   }
   if (src?.error) {
     out.push(`WARN: current prices unavailable (${src.error}) — priced from ` +

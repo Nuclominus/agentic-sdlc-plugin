@@ -1157,3 +1157,90 @@ test("enrich CLI warns when the overhead had no run window", () => {
   assert.equal(r.status, 0);
   assert.match(r.stderr, /WARN: no complete run window/);
 });
+
+// ── replayed dispatches and stray transcript copies ──────────────────────────
+
+// The harness logs request bodies as `api-request-blob` lines: the same blocks and ids, no timestamp.
+function replayLine(sess) {
+  const content = readFileSync(sess, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+    .flatMap((d) => (Array.isArray(d.message?.content) ? d.message.content : []));
+  return JSON.stringify({ type: "api-request-blob", hash: "h1", message: { role: "assistant", content } });
+}
+
+test("deriveDispatchMap lists a replayed dispatch once and keeps the timestamp it has", () => {
+  const { sess } = buildRun();
+  const original = readFileSync(sess, "utf8");
+  const once = deriveDispatchMap(sess);
+  const replay = replayLine(sess) + "\n";
+  for (const [where, text] of [["after", original + replay], ["before", replay + original]]) {
+    writeFileSync(sess, text);
+    assert.deepEqual(deriveDispatchMap(sess), once, `replay ${where} the original`);
+  }
+  assert.equal(once[0].timestamp, "2026-07-07T13:30:00Z");
+});
+
+test("a dispatch replayed in the session transcript is charged once", () => {
+  const { runDir, sess } = buildRun();
+  const clean = enrichTelemetry(runDir, { sessionTranscript: sess, registry: reg });
+  writeFileSync(sess, readFileSync(sess, "utf8") + replayLine(sess) + "\n");
+  const r = enrichTelemetry(runDir, { sessionTranscript: sess, registry: reg });
+  assert.equal(r.total_cost_usd, clean.total_cost_usd);
+  assert.equal(readTel(runDir).phases[0].agent_id, "aaaa11112222");
+});
+
+test("phaseCost charges an agent id passed twice once", () => {
+  const { projectsRoot } = buildRun();
+  const one = phaseCost(["aaaa11112222"], { registry: reg, projectsRoot });
+  const two = phaseCost(["aaaa11112222", "aaaa11112222"], { registry: reg, projectsRoot });
+  assert.equal(two.cost_usd, one.cost_usd);
+  assert.deepEqual(two.agent_id, ["aaaa11112222"]);
+});
+
+function recordAgentIds(runDir) {
+  const tel = readTel(runDir);
+  tel.phases[0].agent_id = "aaaa11112222";
+  tel.phases[1].agent_id = "bbbb33334444";
+  writeFileSync(join(runDir, "_telemetry.json"), JSON.stringify(tel));
+}
+
+// Named to sort both before and after the real session, whichever one the directory walk meets first.
+function strayCopies(projectsRoot, sess, id) {
+  const text = readFileSync(join(sessionSubagentsDir(sess), `agent-${id}.jsonl`), "utf8");
+  for (const sid of ["00000000stray", "ffffffffstray"]) {
+    writeAgent(join(projectsRoot, "proj", sid, "subagents"), id, [text.trim()]);
+  }
+}
+
+test("a stray transcript copy without a parent session does not hide the overhead", () => {
+  const { runDir, sess, projectsRoot } = buildRun();
+  recordAgentIds(runDir);
+  strayCopies(projectsRoot, sess, "aaaa11112222");
+  assert.equal(findAgentTranscript("aaaa11112222", { projectsRoot }), join(sessionSubagentsDir(sess), "agent-aaaa11112222.jsonl"));
+  const r = enrichTelemetry(runDir, { registry: reg, projectsRoot });
+  assert.ok(r.overhead_cost_usd > 0);
+  assert.equal(r.overhead_missing, false);
+});
+
+test("the session is recovered from a later phase when the first one has only stray copies", () => {
+  const { runDir, sess, projectsRoot } = buildRun();
+  recordAgentIds(runDir);
+  strayCopies(projectsRoot, sess, "aaaa11112222");
+  rmSync(join(sessionSubagentsDir(sess), "agent-aaaa11112222.jsonl"));
+  const r = enrichTelemetry(runDir, { registry: reg, projectsRoot });
+  assert.ok(r.overhead_cost_usd > 0);
+  assert.equal(r.overhead_missing, false);
+});
+
+test("overhead that cannot be priced is flagged, and both CLIs' warning source names it", () => {
+  const { runDir, sess, projectsRoot } = buildRun();
+  recordAgentIds(runDir);
+  rmSync(sess);
+  const r = enrichTelemetry(runDir, { registry: reg, projectsRoot });
+  assert.equal(r.overhead_cost_usd, null);
+  assert.equal(r.overhead_missing, true);
+  const CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "plugins", "sdlc", "tools", "usage", "cli.mjs");
+  const out = spawnSync(process.execPath, [CLI, "enrich", runDir, "--registry", REGISTRY, "--projects-root", projectsRoot],
+    { encoding: "utf8", cwd: projectsRoot });
+  assert.equal(out.status, 0);
+  assert.match(out.stderr, /WARN: orchestration overhead is missing/);
+});

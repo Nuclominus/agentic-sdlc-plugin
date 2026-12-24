@@ -4,7 +4,7 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 ## [Unreleased]
 
-`sdlc` `3.8.1` → `3.9.0`.
+`sdlc` `3.8.1` → `3.9.1`.
 
 ### Added
 
@@ -18,6 +18,11 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 - A phase that mixed a priced and an unknown model silently dropped the unknown share from its cost.
   The model is now named in a `WARN`, and the cost-cap gate marks that phase `cap_gate_blind`.
+- Enriching a run with `--session` could charge a phase twice. The session transcript can replay
+  earlier dispatches in `api-request-blob` lines; each dispatch and each agent is now counted once.
+- Orchestration overhead no longer disappears when a stray copy of a subagent transcript is found
+  first: the copy whose parent session transcript exists wins. When no session transcript can be
+  found at all, `enrich` and `finish` print a `WARN` that the total leaves the overhead out.
 
 ### Changed
 
