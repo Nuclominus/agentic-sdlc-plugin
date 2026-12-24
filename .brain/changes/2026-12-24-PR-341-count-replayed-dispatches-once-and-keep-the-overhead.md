@@ -14,7 +14,24 @@ files_changed: 5
 
 ## Summary
 
-Two cost-accounting defects in `plugins/sdlc/tools/usage/usage.mjs`.
+The final accounting of a run could charge a phase twice, or leave the orchestration overhead out of
+the total without saying so. Both came up while repricing a real run; both fixes are in
+`plugins/sdlc/tools/usage/usage.mjs`.
+
+## What changed
+
+- **Phases charged twice with `--session`**: `api-request-blob` lines in a session transcript replay
+  earlier `Agent` dispatches with the same tool_use ids and no timestamp, and each replay counted as
+  a new dispatch. `deriveDispatchMap` now keeps one entry per tool_use id, and
+  `resolvePhaseTranscripts` drops repeated agent ids, which also covers `phase-cost`.
+- **Overhead lost silently**: `findAgentTranscript` took the first copy of a subagent transcript, and a
+  stray copy with no parent session transcript hid the main session. A copy with a parent session now
+  wins, and any phase of the run can supply the session, not only the first.
+- **Warning**: when no session transcript is found, `enrich` and `finish` print a `WARN` that the total
+  leaves the overhead out. `enrich --json` prints no `WARN`; it carries `overhead_missing` instead.
+- **Known limit**: a subagent dispatched without a phase name in its description counts as overhead
+  with `--session` but as its phase without it. The total is the same either way.
+- **Versions**: `sdlc` 3.9.1 (unreleased, ships together with #339).
 
 ## Changed areas
 
@@ -22,7 +39,8 @@ Two cost-accounting defects in `plugins/sdlc/tools/usage/usage.mjs`.
 
 ## Decisions & rationale
 
-- _Enrich: record or link the decision behind this change, e.g. `decisions/ADR-XXXX`._
+- No new decision. The fix restores what [[decisions/ADR-0005-transcript-derived-cost]] intends: cost
+  comes from the transcripts, each counted once.
 
 ## Planning
 
