@@ -231,8 +231,8 @@ export function checkPush({ checkpointDir, cwd = process.cwd(), headless = false
   const { known, broken, state } = readState(checkpointDir);
   const saved = known && !broken;
   const file = join(checkpointDir, SCOPE_FILE);
-  // Written in place, so an earlier question is gone even when saving the new one fails.
-  if (saved && state.push) writeFileSync(file, JSON.stringify({ ...state, push: { approved: state.push.approved } }));
+  // An earlier question must not stay answerable when this check stops before saving its own.
+  if (saved && state.push) writeState(checkpointDir, { ...state, push: { approved: state.push.approved } });
   const { entries, problems, head } = secretHistory({ checkpointDir, cwd });
   const open = entries.filter((e) => e.state !== "harmless");
   // An approval covers one exact entry in one state, or a problem at one HEAD; without a HEAD, nothing.

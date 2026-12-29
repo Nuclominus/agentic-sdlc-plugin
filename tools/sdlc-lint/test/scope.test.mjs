@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { spawnSync, execFileSync } from "node:child_process";
-import { startScope, judgeScope, checkScope, answerScope } from "../lib/run.mjs";
+import { startScope, judgeScope, checkScope, answerScope, checkPush } from "../lib/run.mjs";
 import { loadCheckpoints } from "../../../plugins/sdlc/tools/run/reentry.mjs";
 import { SCOPE_SENSITIVE_PATHS, SCOPE_GATED_INJECTION, SECRET_WORDS, SECURITY_LITE_INJECTION } from "../../../plugins/sdlc/tools/resolve/skiprules.mjs";
 
@@ -1403,21 +1403,32 @@ scenario("the push check shows at most 20 unread files and entries, with totals 
   assert.equal(pushJson(w).push, "clear", "the answer covers the whole recorded list");
 });
 
-scenario("a failed push check leaves no earlier question to answer, and keeps an earlier approval", {}, (w) => {
-  const blocker = join(w.checkpointDir, "_scope.json.tmp");
-  const fail = () => {
-    mkdirSync(blocker);
-    assert.equal(w.cli(["x", "--push", "--json"]).status, 2);
-    rmSync(blocker, { recursive: true });
-  };
+scenario("a push check that cannot save fails and leaves the record as it was", {}, (w) => {
+  const record = join(w.checkpointDir, "_scope.json");
+  w.start();
+  w.check();
+  undone(w);
+  assert.equal(pushJson(w).push, "ask");
+  const before = readFileSync(record, "utf8");
+  mkdirSync(`${record}.tmp`);
+  const r = w.cli(["x", "--push", "--json"]);
+  assert.equal(r.status, 2);
+  assert.equal(JSON.parse(r.stdout).ok, false);
+  assert.equal(readFileSync(record, "utf8"), before);
+});
+
+scenario("a push check that stops after clearing the question leaves nothing to approve, and keeps earlier approvals", {}, (w) => {
+  const crash = () => assert.throws(() => checkPush({ checkpointDir: w.checkpointDir, cwd: w.root, now: NaN }), RangeError);
   w.start();
   undone(w);
   assert.equal(pushJson(w).push, "ask");
-  fail();
+  const { start_tree } = w.state();
+  crash();
+  assert.equal(w.state().start_tree, start_tree);
   assert.equal(pushJson(w, ["--answer", "push"]).status, 2);
   assert.equal(pushJson(w).push, "ask");
   assert.equal(pushJson(w, ["--answer", "push"]).status, 0);
-  fail();
+  crash();
   assert.equal(pushJson(w).push, "clear");
 });
 

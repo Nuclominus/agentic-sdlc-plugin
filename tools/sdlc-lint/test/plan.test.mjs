@@ -2489,6 +2489,7 @@ test("push anyway is offered only for a question the push check asked", () => {
   const push = between(orchestratorText(), "**3-gate-push.", "**3-loop. Loop phase");
   assert.match(push, /exits 0[^]*`push` is `"ask"`[^]*AskUserQuestion/);
   assert.match(push, /the command failed[^]*Never offer to push/);
+  assert.match(push, /`--answer` fails[^]*for this run only[^]*resume asks again/);
   assert.match(push, /`problems_total`[^]*`record`/);
 });
 

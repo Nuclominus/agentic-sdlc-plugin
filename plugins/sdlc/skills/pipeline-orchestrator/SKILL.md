@@ -721,8 +721,9 @@ Dispatch `documentation` only when the command exits 0 AND `push` is exactly `"c
   could not be read, with `problems_total`; when a total is above what is shown, name `record`, which
   holds the full list. Say that a push publishes all of it and that a real key must be rotated.
   Options, in this order: **Stop here**, **Push anyway**. Record the answer:
-  `node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" scope "docs/plans/{task_slug}" --push --answer push|stop`
-  (if that fails, print its error and still act on the answer). Push anyway → dispatch `documentation`.
+  `node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" scope "docs/plans/{task_slug}" --push --answer push|stop`.
+  Push anyway → dispatch `documentation`. When `--answer` fails, print its error and follow the
+  answer for this run only: it is not saved, so a resume asks again.
 - **`push` is `"stop"`, the command failed, or the user chose Stop here** → print
   `⛔ Push check: {reason, or the command's error}. Nothing was pushed.`, write no checkpoint for the
   phase, set `aborted_at_phase` to `documentation`, leave `cap_status` alone, dispatch nothing more
