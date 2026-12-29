@@ -68,13 +68,13 @@ hard rules, the report shape) still applies.
 
 ## Steps
 
-1. **Read the spec** at `docs/plans/{task_slug}/01-business-analysis.md`.
+1. **Read the spec** — the spec your dispatch names (`spec_file`; `01-business-analysis.md` when it names none), under `docs/plans/{task_slug}/`. In a `_brief.md`, each **Expected** line is an acceptance criterion (`AC-F-1` for fix `F-1`) and each **Must not change** line a constraint; without such lines, take the criteria from its text.
 2. **Read the implementation report** at `docs/plans/{task_slug}/02-development.md`.
 3. **Read the actual changed files from the file system**, not from content pasted into your prompt — the prompt copy may be stale. Read each one ONCE, scoped with `offset`/`limit` or grep to the changed regions.
 4. **Identify the test framework** in use from existing tests and build files (the Stack expertise block names the stack's usual one; the project's own choice wins).
 5. **Write tests:**
-   - Cover acceptance criteria from BA stories, and count each one as covered, waived (with a stated reason, e.g. device-only → CI) or uncovered.
-   - Cover edge cases listed in BA.
+   - Cover the spec's acceptance criteria, and count each one as covered, waived (with a stated reason, e.g. device-only → CI) or uncovered.
+   - Cover edge cases listed in the spec.
    - Cover error paths in implementation.
    - Match the existing test style — assertion library, naming convention, file location.
 6. **Run the test suite** via Bash:

@@ -41,7 +41,7 @@ You are platform-neutral. Platform knowledge arrives in exactly one of two ways:
 
 - **Never invent details** that aren't in the prior phase outputs. If the BA didn't list a user story, don't add one.
 - **Never claim tests pass** if QA reported failures. Quote QA's actual numbers.
-- **Never skip the security section** even if it's empty (write "no issues found" explicitly).
+- **Never skip the security section** even if it's empty (write "no issues found" explicitly). With no security report, write that the security review did not run, never "no issues found".
 - **Never push commits or change branches** beyond what's needed for `gh pr create`, or, in docs repo mode, to bring an open PR's code branch up to date (see Docs repo mode). The pipeline expects committed work to already exist (developer's responsibility).
 - **Never write to `docs/`** beyond `docs/plans/{task_slug}/05-pr.md` for the final summary (and, in docs repo mode, `05-comment.md` for the per-run PR comment). (A stack's documentation DoD skill may direct you to the project's own knowledge base — that is its scope, not `docs/`.)
 
@@ -49,7 +49,8 @@ You are platform-neutral. Platform knowledge arrives in exactly one of two ways:
 
 1. **Pull what you need from the prior phase outputs** — grep or `offset`/`limit` to the
    sections you will actually cite, not the whole file (see the read-discipline contract
-   in your orchestrator prompt, if present). Sources:
+   in your orchestrator prompt, if present). Read only the files that exist: not every recipe
+   has every phase. Sources:
    - `docs/plans/{task_slug}/_brief.md`
    - `docs/plans/{task_slug}/01-business-analysis.md`
    - `docs/plans/{task_slug}/02-development.md`

@@ -2336,3 +2336,88 @@ test("a skip-rule or scope-gate injection is appended to the framework's text, n
     check(plan, /this run skipped the dedicated security phase/);
   } finally { t.done(); rmSync(w.dir, { recursive: true, force: true }); }
 });
+
+// ---- the orchestrator and agent prose that uses spec_file, `plan: false` and the scope gate ------
+
+const SDLC_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "plugins", "sdlc");
+const orchestratorText = () => readFileSync(join(SDLC_DIR, "skills", "pipeline-orchestrator", "SKILL.md"), "utf8");
+const agentText = (name) => readFileSync(join(SDLC_DIR, "agents", `${name}.md`), "utf8");
+const between = (text, from, to) => {
+  const start = text.indexOf(from);
+  assert.ok(start >= 0, `missing: ${from}`);
+  const end = text.indexOf(to, start + from.length);
+  assert.ok(end > start, `missing after '${from}': ${to}`);
+  return text.slice(start, end);
+};
+
+test("base prompts after business_analysis read the plan's spec_file", () => {
+  const base = between(orchestratorText(), "## Base prompts per phase", "## Hard rules for the orchestrator");
+  const later = base.slice(base.indexOf("### development_plan"));
+  assert.ok(!later.includes("docs/plans/{task_slug}/01-business-analysis.md"));
+  const sections = Object.fromEntries(later.split(/^### /m).slice(1).map((s) => [s.slice(0, s.indexOf("\n")).trim(), s]));
+  for (const name of ["development_plan", "development_direct", "review", "test", "qa"]) {
+    assert.ok(sections[name]?.includes("docs/plans/{task_slug}/{spec_file}"), `${name} names {spec_file}`);
+  }
+  const trailer = between(orchestratorText(), "=== PER-CALL CONTEXT ===\n\ntask_slug", "handoff_write_workaround");
+  assert.match(trailer, /^spec_file: \{CONTEXT\.spec_file\}$/m);
+  assert.match(trailer, /^sensitive_files: /m);
+});
+
+test("the key map carries scope, triage and spec_file", () => {
+  const map = between(orchestratorText(), "#### 0-context.", "#### 0-boundaries.");
+  for (const field of ["scope", "triage", "workflow.spec_file"]) assert.ok(map.includes(`\n| \`${field}\` | `), field);
+});
+
+test("plan: false runs one development pass, and two passes stay the default", () => {
+  const text = orchestratorText();
+  const special = between(text, "**3b-special.", "**3b-0.");
+  const direct = between(special, "**One pass", "**Pass 1 — Planning:**");
+  for (const re of [/`plan: false`/, /`development_direct`/, /`\.skills`/, /no approval gate/, /no `-plan` checkpoint/, /headless run does not stop/]) assert.match(direct, re);
+  assert.match(direct, /`plan` absent or `true`/);
+  const prompt = between(text, "### development_direct", "### review");
+  for (const re of [/\*\*Expected\*\*/, /\*\*Must not change\*\*/, /failing test first/, /one commit per fix/, /blocker/]) assert.match(prompt, re);
+  assert.ok(!/Deviations from plan/.test(prompt));
+  assert.match(between(text, "**3e-heal.", "**3d-3."), /CONTEXT\.pre_phase_head/, "a pass that commits still has a touched set");
+});
+
+test("the run start saves the scope and takes one baseline before any phase", () => {
+  const text = orchestratorText();
+  const init = between(text, "**3-checkpoint-init.**", "**3-shapes.");
+  assert.ok(init.includes('scope "docs/plans/{task_slug}" --start'));
+  assert.match(init, /`CONTEXT\.scope` is not null/);
+  assert.match(init, /never stops the run/);
+  assert.match(init, /resumed run does neither/);
+  const fresh = between(text, "**start fresh** → **first**", "**abort** → stop");
+  assert.ok(fresh.includes("! -name '_scope.json' -delete"), "start fresh keeps the first baseline: the tree still holds the old attempt's code");
+  assert.ok(!fresh.includes("rm -f docs/plans/{task_slug}/.checkpoint/*.json"));
+});
+
+test("the scope gate skips security only on an explicit run_security: false", () => {
+  const gate = between(orchestratorText(), "**3-gate.", "**3-loop.");
+  assert.match(gate, /`gate\.after` is a non-empty list/);
+  assert.match(gate, /Any other shape[^]{0,80}dispatch/);
+  assert.match(gate, /gate without `after` never means "no findings"/);
+
+  const scope = between(gate, "**3-gate-scope.", "**Under `plan.policy.security.mode: loop`**");
+  assert.ok(scope.includes('scope "docs/plans/{task_slug}" --json'));
+  assert.ok(scope.includes('scope "docs/plans/{task_slug}" --answer continue|stop'));
+  assert.match(scope, /\*\*Default: dispatch the phase\.\*\*/);
+  assert.match(scope, /only when[^]*exits 0[^]*parses as JSON[^]*`run_security` is exactly `false`/);
+  for (const failure of [/non-zero exit/, /missing or unparseable output/, /missing field/]) assert.match(scope, failure);
+  assert.ok(scope.includes("⏭️ Phase {N}/{total}: {phase} → skipped (scope check — {files} files, {loc} lines, no sensitive path)"));
+  assert.match(scope, /`aborted_at_phase`/);
+  assert.match(scope, /same\s+directory/);
+  const loop = gate.slice(gate.indexOf("**Under `plan.policy.security.mode: loop`**"));
+  assert.match(loop, /scope check skipped `security`[^]*nothing is judged/);
+  assert.match(loop, /does not repeat the scope check/);
+});
+
+test("agents read the spec their dispatch names", () => {
+  for (const name of ["developer", "reviewer", "tester", "qa-engineer"]) {
+    const step1 = between(agentText(name), "\n1. **Read the spec**", "\n2. ");
+    assert.match(step1, /your\s+dispatch\s+names\s+\(`spec_file`;\s+`01-business-analysis\.md`\s+when\s+it\s+names\s+none\)/, name);
+  }
+  const writer = agentText("document-writer");
+  assert.match(writer, /Read only the files that exist/);
+  assert.match(writer, /no security report[^]{0,120}did not run/i, "a skipped review is never reported as a clean one");
+});

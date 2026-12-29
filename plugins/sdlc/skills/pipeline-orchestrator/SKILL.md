@@ -245,6 +245,9 @@ that status is available to a wrapper script, but it is not the hosting session'
 | `workflow.name` | `CONTEXT.active_workflow` | Step 5 |
 | `workflow.autoselected` | `CONTEXT.workflow_autoselected` | Step 1d-2 preview |
 | `workflow.resolved_phases` | `CONTEXT.resolved_phases[]` | Step 3 — replaces any hardcoded list |
+| `workflow.spec_file` | `CONTEXT.spec_file` — the file under `docs/plans/{task_slug}/` that holds the requirements | 3b-1 trailer; every `{spec_file}` in the base prompts |
+| `scope` | `CONTEXT.scope` — `null`, or `{max_files, max_loc, sensitive_paths}` | 3-checkpoint-init, which saves it; 3-gate-scope's command reads the saved copy |
+| `triage` | `CONTEXT.triage` — `null`, or `{values, row, recipe, overridden}` | nothing in the run: the recipe is already chosen from it, never re-choose |
 | `profile.agents_per_phase` | `EFFECTIVE_PROFILE.agents_per_phase` | Step 3b agent selection |
 | `profile.convention_skills` | `EFFECTIVE_PROFILE.convention_skills` | Step 3b-1a |
 | `profile.phase_prompts_injection` | `EFFECTIVE_PROFILE.phase_prompts_injection` | Step 3b-1 |
@@ -450,13 +453,15 @@ since: 2026-07-06
            resume / start fresh / abort ?
         ```
         - **resume** → continue to item 2c as normal.
-        - **start fresh** → **first**, remove every `*.json` file under
-          `docs/plans/{task_slug}/.checkpoint/` (including `_run.json` — nothing under it needs to
-          survive; Step 3's `3-checkpoint-init` rebuilds `_run.json` from scratch on the fresh run's
+        - **start fresh** → **first**, remove every `*.json` file except `_scope.json` under
+          `docs/plans/{task_slug}/.checkpoint/` (`_scope.json` keeps the original scope baseline: the
+          tree still holds the old attempt's code, which a new baseline would hide from the scope
+          check; everything else goes, `_run.json` included;
+          Step 3's `3-checkpoint-init` rebuilds `_run.json` from scratch on the fresh run's
           first phase dispatch, and every completed-phase checkpoint must be gone so a LATER resume
           of this same fresh run cannot see the old run's completed units):
           ```bash
-          rm -f docs/plans/{task_slug}/.checkpoint/*.json
+          find docs/plans/{task_slug}/.checkpoint -name '*.json' ! -name '_scope.json' -delete
           ```
           **Then** treat exactly as "no --resume": go to the non-resume Step 2 algorithm with the
           SAME `task_slug`. Item 3 there keeps the existing `_brief.md` and takes
@@ -484,7 +489,7 @@ since: 2026-07-06
    (not to the resume arguments).
 3b. Delete `docs/plans/{task_slug}/.checkpoint/_post-implement-check.json` if present — before
     item 4 reads `.checkpoint/*.json` below, so it is never mistaken for a unit checkpoint. This
-    is a plain resume, not "start fresh" above — its `rm -f .checkpoint/*.json` already covers
+    is a plain resume, not "start fresh" above — its cleanup command already covers
     this file, but the plain-resume path never otherwise touches it, so a copy left over from
     before the interruption must not leak into the resumed phase's own `3e` check as that phase's
     result.
@@ -545,6 +550,16 @@ decision ADR-0045 removed.
 resolved the correct worktree/checkout — recording it before that resolution would capture the
 orchestrator's own starting branch instead of the run's actual one.
 
+**When `CONTEXT.scope` is not null**, also copy it verbatim into `_run.json` as `scope`. Then, once
+`_run.json` is written and before any phase is dispatched, take the scope baseline ONCE, from the
+run's project root:
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" scope "docs/plans/{task_slug}" --start
+```
+Print any `WARN:` line or error and go on: a failed `--start` never stops the run, because the later
+check then answers `unknown` and security runs. A resumed run does neither: it keeps the saved `scope`
+and baseline. When `CONTEXT.scope` is null, skip both.
+
 **3-shapes. Phase-item shapes (generic control flow).**
 
 A resolved phase entry is one of three shapes. All are generic; the active profile still supplies the agent for each named phase via `agents_per_phase`. The orchestrator never hardcodes which phases exist.
@@ -552,7 +567,8 @@ A resolved phase entry is one of three shapes. All are generic; the active profi
 - **Plain phase** — a string or `{name, when}`. Executed per 3a–3e below (including 3b-0 and
   3e-heal when the phase carries a `heal:` block).
 - **Gated phase** — `{name, gate: {after, min_severity}}`. Executed per 3-gate: a plain phase whose
-  dispatch is conditional on severity counts reported by earlier phases.
+  dispatch is conditional on severity counts reported by earlier phases. With `gate: {scope: true}`
+  the condition is the run's real diff instead (3-gate-scope).
 - **Loop phase** — `{name, loop: {return_to, max_rounds}}`. Executed per 3-loop, each round judged
   per 3-judge. A `test`, `qa` or (under `security.mode: loop`) `security` phase is a plain phase
   whose rounds 3-judge also judges: the policy, not the recipe, decides whether it loops.
@@ -584,6 +600,14 @@ a `loop` or `heal` block; a phase needing either must run outside a parallel gro
 
 **3-gate. Gated phase execution (conditional one-way hand-off).**
 
+Choose the branch by the gate's shape:
+- `gate.after` is a non-empty list → steps 1–4 below.
+- `gate: {scope: true}` → 3-gate-scope, never steps 1–4.
+- Any other shape → dispatch the phase per 3a–3e and print
+  `WARN: gate on {phase} not recognised — running it`.
+
+A gate without `after` never means "no findings".
+
 For a phase carrying `gate: {after, min_severity}` (e.g. `remediation` receiving `security`'s
 Critical/High findings):
 
@@ -591,7 +615,8 @@ Critical/High findings):
    populated at 3d, including for a member of a parallel group (see 3-parallel step 4) — and
    parse the machine-contract line `ISSUES_FOUND: critical=N high=N medium=N low=N`. Sum the counts
    at or above `min_severity` across all listed phases (`high` ⇒ `critical + high`). A phase in
-   `after` that never ran (removed by a skip-rule or by `sdlc.local.yaml`) contributes 0.
+   `after` that never ran (removed by a skip-rule or by `sdlc.local.yaml`, or its checkpoint is
+   `skipped`) contributes 0.
 2. **If a listed phase ran but its summary has no parsable `ISSUES_FOUND` line, treat the gate as
    OPEN** and warn inline: `WARN: gate on {phase} — {after_phase} reported no parsable ISSUES_FOUND
    line; opening the gate`. Failing open costs one dispatch; failing closed silently drops a
@@ -615,10 +640,44 @@ A gated phase is a **one-way hand-off, not a loop**: it never re-runs the phases
 findings must be re-verified after remediation, that is a separate `loop:` phase — say so
 explicitly in the recipe rather than assuming this step re-checks anything.
 
+**3-gate-scope. `gate: {scope: true}` — judge the real diff.** Immediately before the phase would be
+dispatched, after every earlier phase and its loop rounds have ended, run ONE command from the same
+directory as 3-checkpoint-init's `--start`:
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" scope "docs/plans/{task_slug}" --json
+```
+
+**Default: dispatch the phase.** Skip it only when the command exits 0 AND its output parses as JSON
+AND `run_security` is exactly `false`. On a non-zero exit, missing or unparseable output, or a
+missing field, print `WARN: scope check failed — running {phase}` and dispatch. Never skip from your own
+reading of the diff. Print each `warnings` entry verbatim, then take the first match:
+
+1. **`run_security: false`** → do NOT dispatch. Do step 3's bookkeeping above (the `skipped`
+   checkpoint and the `CONTEXT.phases[]` entry), but **MUST PRINT VERBATIM** this line instead:
+   ```
+   ⏭️ Phase {N}/{total}: {phase} → skipped (scope check — {files} files, {loc} lines, no sensitive path)
+   ```
+   Then advance to the next phase.
+2. **`action: "ask"`** → `AskUserQuestion` with `files`, `loc` and `reason` (it names the limits) and
+   two options: **Continue** ({phase} still runs) and **Stop the run**. Record the answer with
+   `node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" scope "docs/plans/{task_slug}" --answer continue|stop`
+   (if that fails, print its error and still act on the answer). Continue → item 4; stop → item 3.
+3. **`action: "abort"`**, or the user chose stop → print `⛔ Scope check: {reason}. Run stopped before
+   {phase}.`, write no checkpoint for the phase, set `aborted_at_phase` to it, leave `cap_status`
+   alone, dispatch nothing more and go to Step 5.
+4. **Everything else**, `action: "continue"` included → print `🔎 Scope check: {verdict} — {reason}` and
+   dispatch per 3a–3e, with `sensitive_files` in the trailer (3b-1) when the list is not empty.
+
+A headless run never asks: the command reads `SDLC_NONINTERACTIVE` itself and returns `abort` in place
+of `ask`.
+
 **Under `plan.policy.security.mode: loop`** — the one exception, and an amendment to ADR-0018's
 hand-off, not its principle (ADR-0045 §8): a gate whose `after` is exactly `[security]` loops; a
 gate that also lists another phase stays a one-way gate (the resolver warns about it). Findings
 still reach code only through the developer; what changes is that `security` re-checks the result.
+When the scope check skipped `security`, the gate on it is closed (step 3) and nothing is judged. A
+re-dispatch of `security` inside this loop does not repeat the scope check.
 1. Judge the security round per 3-judge (`--phase security`, `--summary` = its `ISSUES_FOUND:`
    line) instead of steps 1–2. `advance` is a closed gate (step 3); `return` is an open gate
    (step 4); `cap` / `stall` / `unread` go to 3-escalate.
@@ -916,6 +975,10 @@ phase_command_overrides:
   {phase_command_overrides[phase] as a key:value list, or "none"}
 availability_flags:
   {csv of CONTEXT.{plugin}_unavailable=true flags, or "all dependencies available"}
+{IF the phase is not business_analysis:}
+spec_file: {CONTEXT.spec_file}
+{IF 3-gate-scope returned a non-empty sensitive_files for this phase:}
+sensitive_files: {the list, comma-separated}
 {IF loop phase (3-loop):}
 loop_round: {round}/{max_rounds}
 {IF 3-delta returned them (review round 2+):}
@@ -1084,7 +1147,13 @@ This is a contract with the user. Do not skip.
 
 **3b-special. Development phase two-pass execution**
 
-The development phase runs in TWO passes with a user approval gate between them. This applies to every agent invocation within the development phase (each aspect in an aspect-aware fan-out runs its own two-pass cycle).
+With `plan` absent or `true`, the development phase runs in TWO passes with a user approval gate between them. This applies to every agent invocation within the development phase (each aspect in an aspect-aware fan-out runs its own two-pass cycle).
+
+**One pass — only when the resolved phase carries `plan: false`:** skip Pass 1 and the approval gate.
+For each aspect, dispatch once with base prompt `development_direct` and `.skills`, then follow Pass 2
+items 3–4. There is no approval gate, so a headless run does not stop here, and no `-plan` checkpoint
+is written. Wherever this document sends work to development's implement pass (3-loop, 3-judge,
+3e-heal), that is this pass. With `plan` absent or `true`, ignore this paragraph.
 
 **Pass 1 — Planning:**
 
@@ -1157,7 +1226,8 @@ Immediately before spawning the agent in 3c, record into `CONTEXT.pre_phase_file
 `git diff --name-only HEAD` and `git ls-files --others --exclude-standard`. This is the working-tree
 state at the instant BEFORE this phase's own edits, and is what 3e-heal step 1 diffs against to
 derive `heal_touched_files` — without it the pre-existing-breakage guard in 3e-heal step 5 has
-nothing to compare to.
+nothing to compare to. For a phase with `plan: false`, also record `git rev-parse HEAD` as
+`CONTEXT.pre_phase_head`: that pass commits its own work.
 
 **On a resumed or restarted run, this raw diff over-captures.** `CONTEXT` is an in-memory
 orchestrator variable — it does not survive a process restart. If the run was interrupted before
@@ -1471,7 +1541,9 @@ vacuous pass.
    re-run `git diff --name-only HEAD` and `git ls-files --others --exclude-standard` now, take their
    union, and subtract `CONTEXT.pre_phase_files` (the pre-dispatch snapshot captured once in 3b-0) —
    what remains is what THIS phase's own dispatch(es) touched, not whatever was already dirty before
-   it started. (Derive it from git, NOT from the phase's prose report — only `development` is
+   it started. For a phase with `plan: false`, diff against `{CONTEXT.pre_phase_head}` instead of
+   `HEAD`, or the files it committed would read as untouched. (Derive it from git,
+   NOT from the phase's prose report — only `development` is
    required to list changed files at 3e; `security` reports severity counts and `qa` reports
    pass/fail counts.) This set is computed ONCE per phase dispatch and does not change across the
    heal attempts below — see step 4's note.
@@ -1738,8 +1810,9 @@ If any command fails:
 
 ### Step 5 — Write telemetry and final summary
 
-Assemble `phases[]` by reading `docs/plans/{task_slug}/.checkpoint/*.json` (every unit file except
-`_run.json`, AND except any checkpoint whose `status` is `approved` or whose unit id ends in
+Assemble `phases[]` by reading `docs/plans/{task_slug}/.checkpoint/*.json` (every unit file — a name
+starting with `_`, such as `_run.json` or `_scope.json`, is run state — AND except
+any checkpoint whose `status` is `approved` or whose unit id ends in
 `-plan` (i.e. matches `{phase}-plan[-aspect]`) — those are dev two-pass planning-gate markers, not
 phase completions, and carry no cost fields, so ingesting them would produce a bogus zero-cost
 phase row and risk `undefined` in the token sums), ordered by `completed_at`. Because each
@@ -2175,7 +2248,7 @@ RETURN ONLY a COMPACT summary (≤2K tokens):
 
 ```
 Create an implementation plan for the feature based on the spec at:
-docs/plans/{task_slug}/01-business-analysis.md
+docs/plans/{task_slug}/{spec_file}
 
 Step 1: If superpowers is available (no superpowers_unavailable flag),
 invoke superpowers:using-superpowers to discover all available skills
@@ -2233,11 +2306,44 @@ RETURN ONLY a COMPACT summary (≤3K tokens):
 - Any blockers or open questions for the next phase
 ```
 
+### development_direct
+
+```
+Implement the fix or fixes described in the spec at:
+docs/plans/{task_slug}/{spec_file}
+
+The spec is approved and there is no separate plan. Each **Expected** line is an acceptance
+criterion; each **Must not change** line is a constraint. A spec without such lines is one fix,
+F-1: take its criteria from the text.
+
+- For each fix, write the failing test first and see it fail, then make it pass. If no
+  host-side test can show the defect, say why in your report.
+- Keep to the named fixes. If one turns out larger or riskier than the spec says, do not take
+  the extra work on: report it as a blocker.
+- Make one commit per fix, staging only the files you changed for it. Fix ids (F-1, …) go in
+  your report only, never in a commit message.
+
+Apply the convention skills that fit the change: {convention_skills}
+Invoke them proactively — don't just "consider" them.
+
+Follow project conventions found in CLAUDE.md and the active stack profile.
+
+Write a detailed implementation summary to: docs/plans/{task_slug}/02-development.md
+This file should include: list of files changed for each fix id, key design decisions,
+and any blockers encountered.
+
+RETURN ONLY a COMPACT summary (≤3K tokens):
+- Files created (list)
+- Files modified (list)
+- 3-5 key decisions
+- Any blockers or open questions for the next phase
+```
+
 ### review
 
 ```
 Review the changes described in: docs/plans/{task_slug}/02-development.md
-Scope and acceptance criteria: docs/plans/{task_slug}/01-business-analysis.md
+Scope and acceptance criteria: docs/plans/{task_slug}/{spec_file}
 Read the actual changed files via the file system; the diff is not in this prompt and any
 copy of it would be stale. When loop_round below is 2 or later, this is a delta review: read
 previous_findings (your last round's report) and fix_diff (what changed since that round), review
@@ -2267,7 +2373,7 @@ nothing. Report every finding at its true severity; the policy, not you, decides
 ```
 Write and run unit / integration tests for the changes described in:
 docs/plans/{task_slug}/02-development.md
-Acceptance criteria: docs/plans/{task_slug}/01-business-analysis.md
+Acceptance criteria: docs/plans/{task_slug}/{spec_file}
 
 Read the actual changed files via the file system; do not rely on getting the diff in this prompt.
 
@@ -2305,7 +2411,7 @@ unit tests, and a compile-check. Slow or host-bound verification (full release b
 instrumentation / UI / on-device tests) is CI-deferred: note it as a follow-up for CI, do not run
 it here. The active stack profile names the concrete tools.
 
-Check the acceptance criteria in docs/plans/{task_slug}/01-business-analysis.md: count each one
+Check the acceptance criteria in docs/plans/{task_slug}/{spec_file}: count each one
 your verification covers, waives with a stated reason, or leaves uncovered.
 
 🛑 HARD LIMIT: You have a maximum of 3 ATTEMPTS to fix a failing test's own code.
@@ -2324,7 +2430,8 @@ ITERATIONS_USED and STATUS lines are read by 3d-2 — emit them verbatim, with e
 
 ```
 Review the changes described in: docs/plans/{task_slug}/02-development.md
-Read the actual changed files via the file system.
+Read the actual changed files via the file system. When sensitive_files is set below, start with
+those files; the review still covers the whole change.
 
 Security-guidance plugin active this session: {CONTEXT.security_guidance_available ?? false}
 
@@ -2404,7 +2511,7 @@ Create a Pull Request for this feature.
 
 Inputs: every prior phase output listed under inputs_available below — read each one that
 exists. Typically:
-- 01-business-analysis.md (scope)
+- {spec_file} (scope and acceptance criteria)
 - 02-development.md (implementation)
 - the review report (final round's counts, any finding left open, and its Withdrawn section)
 - the test report (including its "AC traceability" table)
@@ -2417,7 +2524,7 @@ PR description must include:
 - Summary (1 paragraph)
 - What changed (bulleted, file-grouped)
 - Testing notes (how to verify; acceptance-criteria coverage from the AC traceability table, when present)
-- Security notes (any reviewed concerns)
+- Security notes (any reviewed concerns; with no security report, say the review did not run)
 - Known issues — when loop_record is set below, read it: a round answered `accept` is a known
   issue (its note), `update-ac` an acceptance-criterion change (its note), and a `cap`, `stall`
   or `unread` round answered or acted on as `continue` left findings open (name the report).
@@ -2462,7 +2569,8 @@ the last stage marked for Step 5.
 You **never**:
 - Read or write project source files directly. Delegate to agents.
 - Run more than the post-pipeline checks via Bash. Delegate to agents.
-- Skip phases except per Step 0c skip-rules.
+- Skip phases except per Step 0c skip-rules, a closed gate, or a scope check that returned
+  `run_security: false` (3-gate).
 - Continue past a failed phase validation without user input.
 - Decide a loop from an agent's verdict words, or compute a round, a threshold or a stall
   yourself. 3-judge's command decides every judged round.
