@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { readBrief, briefArgs } from "../../../plugins/sdlc/tools/resolve/brief.mjs";
+import { readBrief, briefArgs, parseFrontmatter, readRunTriage } from "../../../plugins/sdlc/tools/resolve/brief.mjs";
 
 function project(files = {}) {
   const cwd = mkdtempSync(join(tmpdir(), "brief-"));
@@ -161,4 +161,62 @@ test("a quoted description that mentions the flag is not a --brief request", () 
 test("briefArgs replaces only the standalone flag, not a quoted mention", () => {
   assert.equal(briefArgs('--dry-run --brief=a.md', "T"), '--dry-run "T"');
   assert.equal(briefArgs('"see --brief=b.md" --brief=a.md', "T"), '"see --brief=b.md" "T"');
+});
+
+const HEAD = "title: T\nslug: ok\nnarrative_language: en";
+const SAMPLE = `triage:
+  kind: fix              # fix | other
+  surface: one-area      # one-area | several
+  risk: none             # none | sensitive
+  proof: device          # host | device | manual
+  fixes:
+    - id: F-1
+      title: "Tray thumbnail fades in from empty"
+      cause: unproven    # known | unproven`;
+const WANT = { kind: "fix", surface: "one-area", risk: "none", proof: "device",
+  fixes: [{ id: "F-1", title: "Tray thumbnail fades in from empty", cause: "unproven" }] };
+
+test("the triage block of a brief is returned, trailing comments ignored", () => {
+  const cwd = project({ "docs/briefs/x.md": fm(`${HEAD}\n${SAMPLE}`) });
+  const r = readBrief({ cwd, args: "--brief=docs/briefs/x.md" });
+  assert.equal(r.error, undefined);
+  assert.equal(r.triage.fixes[0].cause, "unproven");
+  assert.deepEqual(r.triage, WANT);
+});
+
+test("a malformed triage block is a brief error naming the field", () => {
+  const cwd = project({ "docs/briefs/x.md": fm(`${HEAD}\n${SAMPLE.replace("risk: none ", "risk: low ")}`) });
+  const r = readBrief({ cwd, args: "--brief=docs/briefs/x.md" });
+  assert.equal(r.error, "--brief=docs/briefs/x.md: frontmatter `triage.risk` must be one of none, sensitive");
+});
+
+test("parseFrontmatter returns the document or the brief error text", () => {
+  assert.deepEqual(parseFrontmatter("\uFEFF---\r\ntitle: T\r\n---\r\n"), { doc: { title: "T" }, error: null });
+  assert.equal(parseFrontmatter("# h\n").error, "no frontmatter (expected a leading --- block with title, slug, narrative_language)");
+  assert.match(parseFrontmatter(fm("a: &x 1")).error, /^invalid frontmatter: /);
+});
+
+test("readRunTriage returns the block from _brief.md", () => {
+  const cwd = project({ "run/_brief.md": fm(`${HEAD}\n${SAMPLE}`) });
+  assert.deepEqual(readRunTriage(join(cwd, "run")), { triage: WANT, warning: null });
+});
+
+test("readRunTriage is silent without a file or a block", () => {
+  const cwd = project({ "plain/_brief.md": "Add dark mode\n", "fm/_brief.md": VALID });
+  for (const dir of ["missing", "plain", "fm"]) {
+    assert.deepEqual(readRunTriage(join(cwd, dir)), { triage: null, warning: null }, dir);
+  }
+});
+
+test("readRunTriage warns on a malformed or unreadable _brief.md", () => {
+  const cwd = project({
+    "field/_brief.md": fm("triage:\n  kind: bug"),
+    "yaml/_brief.md": fm("triage: &x 1"),
+    "dir/_brief.md/x": "",
+  });
+  for (const dir of ["field", "yaml", "dir"]) {
+    const r = readRunTriage(join(cwd, dir));
+    assert.equal(r.triage, null, dir);
+    assert.match(r.warning, /_brief\.md/, dir);
+  }
 });

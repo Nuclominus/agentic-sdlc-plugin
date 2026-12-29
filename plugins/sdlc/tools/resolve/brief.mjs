@@ -1,7 +1,8 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { relative, resolve, sep } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { parseYaml } from "./yaml.mjs";
 import { briefOf, SLUG_RE } from "./slug.mjs";
+import { parseTriage } from "./triage.mjs";
 
 const blankQuoted = (text) => text.replace(/"[^"]*"|'[^']*'/g, (q) => " ".repeat(q.length));
 
@@ -34,6 +35,34 @@ const LANGS = ["uk", "en"];
 
 const inside = (root, abs) => abs === root || abs.startsWith(root + sep);
 
+const NO_FRONTMATTER = "no frontmatter (expected a leading --- block with title, slug, narrative_language)";
+
+const normalize = (raw) => raw.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+
+export function parseFrontmatter(text) {
+  const fail = (error) => ({ doc: null, error });
+  const m = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(normalize(text));
+  if (!m) return fail(NO_FRONTMATTER);
+  let doc;
+  try { doc = parseYaml(m[1]); } catch (e) { return fail(`invalid frontmatter: ${e.message}`); }
+  if (!doc || typeof doc !== "object") return fail(NO_FRONTMATTER);
+  return { doc, error: null };
+}
+
+export function readRunTriage(runDir) {
+  const warn = (msg) => ({ triage: null, warning: `_brief.md: ${msg}` });
+  let raw;
+  try { raw = readFileSync(join(runDir, "_brief.md"), "utf8"); } catch (e) {
+    return e.code === "ENOENT" ? { triage: null, warning: null } : warn(`cannot read: ${e.code ?? e.message}`);
+  }
+  // A run started from a description has a _brief.md with no frontmatter at all.
+  if (!normalize(raw).startsWith("---\n")) return { triage: null, warning: null };
+  const { doc, error } = parseFrontmatter(raw);
+  if (error) return warn(error);
+  const parsed = parseTriage(doc.triage);
+  return parsed.error ? warn(`frontmatter ${parsed.error}`) : { triage: parsed.triage, warning: null };
+}
+
 export function readBrief({ cwd, args }) {
   const token = briefToken(args);
   if (!token) return { requested: false };
@@ -52,12 +81,8 @@ export function readBrief({ cwd, args }) {
 
   let raw;
   try { raw = readFileSync(real, "utf8"); } catch (e) { return fail(`cannot read ${given}: ${e.code ?? e.message}`); }
-  const text = raw.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
-  const m = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(text);
-  if (!m) return fail("no frontmatter (expected a leading --- block with title, slug, narrative_language)");
-  let fmatter;
-  try { fmatter = parseYaml(m[1]); } catch (e) { return fail(`invalid frontmatter: ${e.message}`); }
-  if (!fmatter || typeof fmatter !== "object") return fail("no frontmatter (expected a leading --- block with title, slug, narrative_language)");
+  const { doc: fmatter, error } = parseFrontmatter(raw);
+  if (error) return fail(error);
 
   const title = typeof fmatter.title === "string" ? fmatter.title.trim() : "";
   if (!title) return fail("frontmatter `title` is required and must be non-empty");
@@ -67,12 +92,14 @@ export function readBrief({ cwd, args }) {
   if (fmatter.narrative_language === undefined || fmatter.narrative_language === null) return fail("missing narrative_language");
   const lang = String(fmatter.narrative_language);
   if (!LANGS.includes(lang)) return fail(`frontmatter \`narrative_language\` must be one of ${LANGS.join(", ")}`);
+  const { triage, error: triageError } = parseTriage(fmatter.triage);
+  if (triageError) return fail(`frontmatter ${triageError}`);
 
   const rest = `${String(args).slice(0, token.start)} ${String(args).slice(token.end)}`;
   if (briefOf(rest)) return { requested: true, error: "--brief: use either --brief=<path> or a description, not both" };
   if (/(^|\s)--resume(=|\s|$)/.test(String(args))) return { requested: true, error: "--brief cannot be combined with --resume (a resumed run already has its _brief.md; use --resume=<slug>)" };
 
-  return { requested: true, path: relative(root, real).split(sep).join("/"), title, slug, narrative_language: lang };
+  return { requested: true, path: relative(root, real).split(sep).join("/"), title, slug, narrative_language: lang, ...(triage && { triage }) };
 }
 
 export function briefArgs(args, title) {
