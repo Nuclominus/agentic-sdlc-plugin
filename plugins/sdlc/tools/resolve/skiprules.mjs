@@ -190,19 +190,7 @@ returning your compact summary, run:
 Report any matches in your compact summary under a \`SECRET-LEAK CHECK:\` line
 (value: "clean" or "found: <count> — see N-development.md").`;
 
-// 3-gate-scope reads this line back from the report, so its three forms are a contract with SKILL.md.
-export const SCOPE_GATED_INJECTION = `SECURITY-LITE MODE: this run may skip the dedicated security phase. After your
-last edit, in every dispatch (first pass, loop round or heal attempt), run:
-  grep -HnoiE '${SECRET_WORDS}' -- <every file changed so far in this run that still exists>
-Then make exactly one of these lines, unformatted, the last line of both your report
-file at detailed_output_path and your compact summary:
-  SECRET-LEAK CHECK: clean
-  SECRET-LEAK CHECK: found: <N> — <path:line>, <path:line>
-  SECRET-LEAK CHECK: not run
-Use "clean" only when the command exits 1 and prints nothing, "found" when it prints matches
-(N = lines printed; list at most 20 places; do not judge whether a match is harmless), and
-"not run" for anything else. Never write a matched value anywhere: file and line only.
-`;
+export const SCOPE_GATED_INJECTION = SECURITY_LITE_INJECTION.replace("this run skipped the", "this run may skip the");
 
 /**
  * Apply the four rules, in order, to the phases that are still present.

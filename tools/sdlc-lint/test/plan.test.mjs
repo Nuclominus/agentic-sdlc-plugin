@@ -2403,7 +2403,7 @@ test("the scope gate skips security only on an explicit run_security: false", ()
   assert.ok(scope.includes('scope "docs/plans/{task_slug}" --answer continue|stop'));
   assert.match(scope, /\*\*Default: dispatch the phase\.\*\*/);
   assert.match(scope, /only when[^]*exits 0[^]*parses as JSON[^]*`run_security` is exactly `false`/);
-  for (const failure of [/non-zero exit/, /missing or unparseable output/, /missing field/]) assert.match(scope, failure);
+  for (const failure of [/non-zero exit/, /missing or unparseable output/, /no `run_security` field/]) assert.match(scope, failure);
   assert.ok(scope.includes("⏭️ Phase {N}/{total}: {phase} → skipped (scope check — {files} files, {loc} lines, no sensitive path)"));
   assert.match(scope, /`aborted_at_phase`/);
   assert.match(scope, /same\s+directory/);
@@ -2419,33 +2419,38 @@ test("agents read the spec their dispatch names", () => {
   }
   const writer = agentText("document-writer");
   assert.match(writer, /Read only the files that exist/);
-  assert.match(writer, /no security report[^]{0,120}did not run/i, "a skipped review is never reported as a clean one");
+  assert.match(writer, /no security report[^]{0,220}did not run/i, "a skipped review is never reported as a clean one");
 });
 
-test("a within verdict skips security only when the saved secret check is clean", () => {
+test("the scope command alone decides the skip: no self-reported secret check is left", () => {
+  const text = orchestratorText();
+  assert.doesNotMatch(text, /SECRET-LEAK|3b-secret|saved secret check/);
+  const scope = between(text, "**3-gate-scope.", "**Under `plan.policy.security.mode: loop`**");
+  assert.match(scope, /`run_security` is exactly `false`\. Nothing else is consulted/);
+  assert.match(between(scope, "1. **`run_security: false`**", "2. **`action: \"ask\"`**"), /do NOT dispatch/);
+});
+
+test("security receives the matches, and the commits it cannot read, never a value", () => {
   const text = orchestratorText();
   const scope = between(text, "**3-gate-scope.", "**Under `plan.policy.security.mode: loop`**");
-  const item = between(scope, "1. **`run_security: false`**", "2. **`action: \"ask\"`**");
-  assert.match(scope, /`run_security` is exactly `false`\s+AND the saved secret check is clean \(item 1\)/);
-  assert.match(item, /`output_file`/);
-  assert.match(item, /`\.checkpoint\/development\.json`/);
-  assert.match(item, /`\.checkpoint\/development-\{aspect\}\.json`/);
-  assert.match(item, /grep 'SECRET-LEAK CHECK' "<output_file>"/);
-  assert.match(item, /last\s+line/);
-  assert.match(item, /not from memory/);
-  assert.match(item, /exactly\s+`SECRET-LEAK CHECK: clean`[^]*do NOT dispatch/);
-  for (const other of ["found", "pending", "not run", "no line", "no checkpoint", "cannot be read"]) assert.ok(item.includes(other), other);
-  assert.match(item, /never\s+a matched value/);
-  assert.match(between(text, "=== PER-CALL CONTEXT ===\n\ntask_slug", "handoff_write_workaround"), /^secret_matches: /m);
-  assert.match(between(text, "### security\n", "### remediation"), /secret_matches[^]*never\s+the value/);
+  assert.match(scope, /git log --full-history --format=%h "\{start_head\}\.\.HEAD" -- ':\(top,literal\)\{path\}'/);
+  assert.match(scope, /never\s+quote a matched value/i);
+  assert.match(scope, /`sensitive_files`\s+can be empty/);
+  const trailer = between(text, "=== PER-CALL CONTEXT ===\n\ntask_slug", "handoff_write_workaround");
+  for (const key of ["sensitive_files", "secret_matches", "secret_commits"]) assert.match(trailer, new RegExp(`^${key}: `, "m"));
+  const prompt = between(text, "### security\n", "### remediation");
+  assert.match(prompt, /secret_matches[^]*secret_commits[^]*High[^]*never the value/);
 });
 
-test("code newer than the last secret check retires it, on disk", () => {
-  const text = orchestratorText();
-  const retire = between(text, "**3b-secret.", "**3c. Spawn the agent**");
-  assert.match(retire, /Only when a phase with `gate: \{scope: true\}` is still\s+ahead/);
-  for (const re of [/`development` pass/, /`remediation`/, /heal attempt/, /already exists/, /last `SECRET-LEAK CHECK` line[^]*counts/]) assert.match(retire, re);
-  assert.ok(retire.includes("printf '\\nSECRET-LEAK CHECK: pending\\n' >> "));
-  assert.match(between(text, "5. **The heal re-dispatch.**", "heal_attempt:"), /3b-secret/);
-  assert.match(between(text, "### development_direct", "### review"), /SECRET-LEAK CHECK[^]*also when\s+nothing was found/);
+test("development_direct commits its own edits in every dispatch, by path", () => {
+  const prompt = between(orchestratorText(), "### development_direct", "### review");
+  assert.match(prompt, /every dispatch[^]*first pass, loop round[^]*heal attempt/);
+  assert.match(prompt, /by specific path/);
+  assert.match(prompt, /detailed_output_path/);
+});
+
+test("a gate on a scope-skipped phase says so", () => {
+  const gate = between(orchestratorText(), "3. **Gate closed**", "4. **Gate open**");
+  assert.ok(gate.includes("⏭️ Phase {N}/{total}: {phase} → skipped ({after_phase} was skipped by the scope check)"));
+  assert.match(agentText("document-writer"), /`\.checkpoint\/security\.json`[^]*`skipped`[^]*even if[^]*04-security\.md/);
 });
