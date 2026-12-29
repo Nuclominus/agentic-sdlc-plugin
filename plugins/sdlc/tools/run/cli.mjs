@@ -33,6 +33,10 @@ function usage() {
   console.error("       scope <slug-or-dir> [--start | --answer continue|stop] [--json]");
   return 2;
 }
+function isHeadless() {
+  const env = process.env.SDLC_NONINTERACTIVE;
+  return env === "true" || env === "1";
+}
 function round2(n) { return Math.round(n * 100) / 100; }
 const money = (n) => (n == null ? "$—" : `$${n.toFixed(2)}`);
 
@@ -55,13 +59,12 @@ if (!["finish", "seal-stale", "resume-check", "loop", "delta", "scope"].includes
     code = usage();
   } else {
     const checkpointDir = join(runDirOf(target), ".checkpoint");
-    const env = process.env.SDLC_NONINTERACTIVE;
     try {
       let r;
       const pass = opt("--pass");
       if (cmd === "delta") r = prepareDelta({ checkpointDir, phase, report: resolve(root, report), pass, from: opt("--from"), cwd: root });
       else if (answer != null) r = recordAnswer({ checkpointDir, phase, pass, answer, note: opt("--note") });
-      else r = recordRound({ checkpointDir, phase, kind: opt("--kind") || phase, pass, summary, headless: env === "true" || env === "1", blocked: args.includes("--blocked"), maxRounds: opt("--max-rounds") == null ? null : Number(opt("--max-rounds")), aspects: opt("--aspects") == null ? 1 : Number(opt("--aspects")), cwd: root });
+      else r = recordRound({ checkpointDir, phase, kind: opt("--kind") || phase, pass, summary, headless: isHeadless(), blocked: args.includes("--blocked"), maxRounds: opt("--max-rounds") == null ? null : Number(opt("--max-rounds")), aspects: opt("--aspects") == null ? 1 : Number(opt("--aspects")), cwd: root });
       if (jsonOut) {
         console.log(JSON.stringify({ command: cmd, ok: true, ...r }));
       } else if (cmd === "delta") {
@@ -84,15 +87,15 @@ if (!["finish", "seal-stale", "resume-check", "loop", "delta", "scope"].includes
   const start = args.includes("--start");
   const answering = args.includes("--answer");
   const answer = opt("--answer");
-  if (!target || (start && answering) || (answering && answer == null)) {
+  const stray = args.slice(2).some((a, i) => !["--start", "--answer", "--json"].includes(a) && args[i + 1] !== "--answer");
+  if (!target || stray || (start && answering) || (answering && answer == null)) {
     code = usage();
   } else {
     const checkpointDir = join(runDirOf(target), ".checkpoint");
-    const env = process.env.SDLC_NONINTERACTIVE;
     try {
       const r = start ? startScope({ checkpointDir, cwd: root })
         : answering ? answerScope({ checkpointDir, answer })
-          : checkScope({ checkpointDir, cwd: root, headless: env === "true" || env === "1" });
+          : checkScope({ checkpointDir, cwd: root, headless: isHeadless() });
       if (jsonOut) console.log(JSON.stringify({ command: cmd, ok: true, ...r }));
       else if (start) console.log(`scope: baseline ${r.start_tree ?? "—"}`);
       else if (answering) console.log(`scope: ${r.verdict} answered ${r.answer}`);

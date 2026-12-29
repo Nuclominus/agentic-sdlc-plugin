@@ -1,6 +1,6 @@
 // A small-fix run promises a small, non-sensitive change; this measures the change it really made.
 // Only `within` lets a run skip security, so everything unread or unmeasured must come out `unknown`.
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { TREE_ID, capAction, readRunPolicyValues, runIdentity, snapshotTree } from "./loop.mjs";
@@ -10,6 +10,7 @@ export const SCOPE_FILE = "_scope.json";
 export const SCOPE_ANSWERS = ["continue", "stop"];
 const LIMIT_KEYS = ["max_files", "max_loc"];
 const PATHSPEC = ["--", ".", ":(exclude)docs/plans", ":(exclude).sdlc"];
+const RAW_DIFF = ["diff", "--raw", "-z", "--no-abbrev", "--no-renames", "--ignore-submodules=none"];
 const GITLINK = "160000";
 
 const isLimit = (v) => v === null || (Number.isInteger(v) && v >= 1);
@@ -69,14 +70,14 @@ function readRunScope(checkpointDir) {
 // `known` is true when this run already has a state file, or has one that cannot be read.
 function readState(checkpointDir) {
   const run = runIdentity(checkpointDir);
-  const none = { run, start_tree: null, checks: [] };
+  const none = { run, start_tree: null, start_head: null, checks: [] };
   let text;
   try { text = readFileSync(join(checkpointDir, SCOPE_FILE), "utf8"); }
   catch (e) { return { known: e.code !== "ENOENT", state: none }; }
   try {
     const doc = JSON.parse(text);
     if ((doc.run ?? null) !== run) return { known: false, state: none };
-    return { known: true, state: { run, start_tree: doc.start_tree ?? null, checks: Array.isArray(doc.checks) ? doc.checks : [] } };
+    return { known: true, state: { run, start_tree: doc.start_tree ?? null, start_head: doc.start_head ?? null, checks: Array.isArray(doc.checks) ? doc.checks : [] } };
   } catch { return { known: true, state: none }; }
 }
 
@@ -87,12 +88,17 @@ function writeState(checkpointDir, state) {
   renameSync(`${file}.tmp`, file);
 }
 
-const git = (cwd, args) => execFileSync("git", args,
-  { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+const git = (cwd, args, { input, encoding = "utf8" } = {}) => execFileSync("git", args,
+  { cwd, encoding, input, stdio: [input == null ? "ignore" : "pipe", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+const list = (out) => out.split("\0").filter(Boolean);
 
 // snapshotTree covers only the directory it is given, so both snapshots start at the top of the repository.
 function repoRoot(cwd) {
   try { return git(cwd, ["rev-parse", "--show-toplevel"]).replace(/\r?\n$/, "") || null; } catch { return null; }
+}
+
+function headCommit(root) {
+  try { return git(root, ["rev-parse", "--verify", "-q", "HEAD^{commit}"]).trim() || null; } catch { return null; }
 }
 
 export function startScope({ checkpointDir, cwd = process.cwd() }) {
@@ -105,20 +111,22 @@ export function startScope({ checkpointDir, cwd = process.cwd() }) {
   }
   const { units, warnings: unreadable } = loadCheckpoints(checkpointDir);
   let start_tree = null;
+  let start_head = null;
   let warnings = [];
   if (units.size || unreadable.length) {
     warnings = missed("phases already ran");
   } else {
     const root = repoRoot(cwd);
     start_tree = root && snapshotTree(root);
-    if (!start_tree) warnings = missed("git could not snapshot the working tree");
+    if (start_tree) start_head = headCommit(root);
+    else warnings = missed("git could not snapshot the working tree");
   }
-  writeState(checkpointDir, { ...state, start_tree });
+  writeState(checkpointDir, { ...state, start_tree, start_head });
   return { start_tree, warnings };
 }
 
 function parseNumstat(out) {
-  return out.split("\0").filter(Boolean).map((record) => {
+  return list(out).map((record) => {
     const m = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(record);
     if (!m) throw new Error("unreadable numstat record");
     const binary = m[1] === "-" || m[2] === "-";
@@ -126,17 +134,110 @@ function parseNumstat(out) {
   });
 }
 
-// What the line counts cannot show: moved submodules, and untracked files snapshotTree leaves out.
-function unmeasured(root, before, after) {
-  const raw = git(root, ["diff", "--raw", "-z", "--no-renames", "--ignore-submodules=none", "--end-of-options", before, after, ...PATHSPEC]).split("\0");
-  const links = [];
-  for (let i = 0; i + 1 < raw.length; i += 2) {
-    if (raw[i].slice(1).split(" ", 2).includes(GITLINK)) links.push(raw[i + 1]);
+function parseRaw(out) {
+  const fields = out.split("\0");
+  const entries = [];
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const m = /^:(\d+) (\d+) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])/.exec(fields[i]);
+    if (!m) throw new Error("unreadable raw diff record");
+    entries.push({ modes: [m[1], m[2]], oids: [m[3], m[4]], status: m[5], path: fields[i + 1] });
   }
-  const inTree = new Set(git(root, ["ls-tree", "-r", "-z", "--name-only", "--end-of-options", after]).split("\0"));
-  const skipped = git(root, ["ls-files", "--others", "--exclude-standard", "-z", ...PATHSPEC]).split("\0")
-    .filter((f) => f && !inTree.has(f.replace(/\/$/, "")));
-  return [...links, ...skipped];
+  return entries;
+}
+
+const onDisk = (path) => { try { lstatSync(path); return true; } catch { return false; } };
+
+// A tracked file git is told to skip: a lowercase tag is assume-unchanged, `S` is skip-worktree.
+function hiddenFile(root) {
+  for (const entry of list(git(root, ["ls-files", "-v", "-z", "--recurse-submodules"]))) {
+    const path = entry.slice(2);
+    if (/[a-z]/.test(entry[0]) || (entry[0] === "S" && onDisk(join(root, path)))) return path;
+  }
+  return null;
+}
+
+// Files in a submodule directory without a checkout are invisible to every git command.
+function strayInSubmodule(root, after) {
+  for (const entry of list(git(root, ["ls-tree", "-r", "-z", "--end-of-options", after]))) {
+    if (!entry.startsWith(GITLINK)) continue;
+    const path = entry.slice(entry.indexOf("\t") + 1);
+    const dir = join(root, path);
+    if (onDisk(dir) && !existsSync(join(dir, ".git")) && readdirSync(dir).length) return path;
+  }
+  return null;
+}
+
+function filteredPath(root, paths) {
+  const fields = git(root, ["check-attr", "-z", "--stdin", "filter"], { input: paths.join("\0") + "\0" }).split("\0");
+  for (let i = 0; i + 2 < fields.length; i += 3) {
+    if (!["unspecified", "unset"].includes(fields[i + 2])) return fields[i];
+  }
+  return null;
+}
+
+function pathWithNul(root, entries) {
+  const pathOf = new Map();
+  for (const { oids, path } of entries) for (const oid of oids) if (!/^0+$/.test(oid)) pathOf.set(oid, path);
+  if (!pathOf.size) return null;
+  const out = git(root, ["cat-file", "--batch"], { input: Buffer.from([...pathOf.keys()].join("\n") + "\n"), encoding: "buffer" });
+  let at = 0;
+  for (const [oid, path] of pathOf) {
+    const eol = out.indexOf(10, at);
+    const m = /^([0-9a-f]+) blob (\d+)$/.exec(out.toString("latin1", at, eol));
+    if (!m || m[1] !== oid) throw new Error("unreadable blob");
+    const end = eol + 1 + Number(m[2]);
+    if (out.subarray(eol + 1, end).includes(0)) return path;
+    at = end + 1;
+  }
+  return null;
+}
+
+// HEAD or the index can hold work the working tree no longer shows, and a push would still publish it.
+function unpublishedPath(root, side, startHead, after, measured) {
+  const names = (rev) => list(git(root, ["diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", ...side(rev), ...PATHSPEC]));
+  const changed = names(startHead).filter((path) => !measured.has(path));
+  if (!changed.length) return null;
+  const differs = new Set(names(after));
+  return changed.find((path) => differs.has(path)) ?? null;
+}
+
+// Why a change that looks small was not fully measured, or null when it was.
+function blindSpot({ root, before, after, startHead, files }) {
+  const untracked = list(git(root, ["ls-files", "--others", "--exclude-standard", "-z", ...PATHSPEC]));
+  const nested = untracked.find((path) => path.endsWith("/"));
+  if (nested) return `nested repository is not measured: ${nested}`;
+  const inTree = new Set(list(git(root, ["ls-tree", "-r", "-z", "--name-only", "--end-of-options", after])));
+  const skipped = untracked.find((path) => !inTree.has(path));
+  if (skipped) return `untracked file is too large to measure: ${skipped}`;
+
+  const entries = parseRaw(git(root, [...RAW_DIFF, "--end-of-options", before, after, ...PATHSPEC]));
+  const link = entries.find((e) => e.modes.includes(GITLINK));
+  if (link) return `submodule changed: ${link.path}`;
+
+  // The real index does not know untracked files, so the ones the snapshot holds read as deleted here.
+  const known = new Set(untracked);
+  const missed = parseRaw(git(root, ["-c", "status.showUntrackedFiles=normal", "-c", "diff.autoRefreshIndex=true",
+    ...RAW_DIFF, "--end-of-options", after, ...PATHSPEC])).find((e) => !(e.status === "D" && known.has(e.path)));
+  if (missed) return `${missed.modes.includes(GITLINK) ? "submodule has uncommitted work" : "file differs from its snapshot"}: ${missed.path}`;
+  const stray = strayInSubmodule(root, after);
+  if (stray) return `submodule without a checkout holds files: ${stray}`;
+  const hidden = hiddenFile(root);
+  if (hidden) return `git is told to skip a tracked file: ${hidden}`;
+
+  const filtered = filteredPath(root, files.map((f) => f.path));
+  if (filtered) return `a git filter replaces the content of ${filtered}`;
+  const nul = pathWithNul(root, entries);
+  if (nul) return `binary content counted as text: ${nul}`;
+
+  const head = headCommit(root);
+  if (startHead === null && head === null) return null;
+  if (typeof startHead !== "string" || !TREE_ID.test(startHead)) return "the commit at the start of the run is not recorded";
+  const measured = new Set(files.map((f) => f.path));
+  const committed = unpublishedPath(root, (rev) => ["--end-of-options", rev, "HEAD"], startHead, after, measured);
+  if (committed) return `committed work differs from the working tree: ${committed}`;
+  const staged = unpublishedPath(root, (rev) => ["--cached", "--end-of-options", rev], startHead, after, measured);
+  if (staged) return `staged work differs from the working tree: ${staged}`;
+  return null;
 }
 
 function measure(before, cwd) {
@@ -148,19 +249,22 @@ function measure(before, cwd) {
   if (!after) return failed;
   try {
     const files = parseNumstat(git(root, ["diff", "--numstat", "-z", "--no-renames", "--end-of-options", before, after, ...PATHSPEC]));
-    return { files, uncounted: unmeasured(root, before, after) };
+    return { files, root, after };
   } catch { return failed; }
 }
 
 export function checkScope({ checkpointDir, cwd = process.cwd(), headless = false, now = Date.now() }) {
   const { limits, sensitive, problem } = readRunScope(checkpointDir);
   const { state } = readState(checkpointDir);
-  const { files, why, uncounted = [] } = measure(state.start_tree, cwd);
+  const { files, why, root, after } = measure(state.start_tree, cwd);
   const judged = judgeScope({ files, limits, sensitive });
   if (problem) Object.assign(judged, { verdict: "unknown", sensitive_files: [], reason: problem });
   else if (!files) judged.reason = why;
-  else if (judged.verdict === "within" && uncounted.length) {
-    Object.assign(judged, { verdict: "unknown", reason: `lines of ${uncounted[0]} cannot be counted` });
+  else if (judged.verdict === "within") {
+    let blind;
+    try { blind = blindSpot({ root, before: state.start_tree, after, startHead: state.start_head, files }); }
+    catch { blind = "git could not confirm that the whole change was measured (a submodule, or the commit at the start, may be unreadable)"; }
+    if (blind) Object.assign(judged, { verdict: "unknown", reason: blind });
   }
   const { verdict, loc, sensitive_files, reason } = judged;
   const action = verdict === "oversize" ? capAction(readRunPolicyValues(checkpointDir).values.global.on_cap, headless) : null;

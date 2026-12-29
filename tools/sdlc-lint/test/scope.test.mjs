@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, renameSync, rmSync, utimesSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -152,7 +152,7 @@ scenario("a second start keeps the first tree and its checks, a new run_id repla
   w.manifest("run-2");
   const second = w.start().start_tree;
   assert.notEqual(second, first);
-  assert.deepEqual(w.state(), { run: "run-2", start_tree: second, checks: [] });
+  assert.deepEqual(w.state(), { run: "run-2", start_tree: second, start_head: w.git("rev-parse", "HEAD").trim(), checks: [] });
 });
 
 scenario("a start after a phase ran takes no baseline, and the check is unknown", {}, (w) => {
@@ -326,7 +326,8 @@ scenario("cli scope prints one line and rejects a malformed call", {}, (w) => {
   w.write("a.txt", "x\n".repeat(300));
   assert.match(w.cli(["x"]).stdout, /^scope: oversize  files=2 loc=306  security=run  action=ask  \(.+\)\n$/);
   const before = w.state();
-  for (const args of [[], ["--start"], ["x", "--answer"], ["x", "--start", "--answer", "stop"]]) {
+  for (const args of [[], ["--start"], ["x", "--answer"], ["x", "--start", "--answer", "stop"],
+    ["x", "--strat"], ["x", "--json", "--force"], ["x", "start"], ["x", "--answer", "stop", "now"]]) {
     const r = w.cli(args);
     assert.equal(r.status, 2, args.join(" "));
     assert.match(r.stderr, /scope <slug-or-dir>/);
@@ -337,4 +338,194 @@ scenario("cli scope prints one line and rejects a malformed call", {}, (w) => {
   assert.equal(bad.status, 0);
   assert.match(bad.stdout, /^scope: unknown  .*security=run/);
   assert.match(bad.stderr, /^WARN: /);
+});
+
+// ---------------------------------------------------------------- work the diff cannot show
+
+const unknown = (w, why) => {
+  const r = w.check();
+  assert.deepEqual([r.verdict, r.action, r.run_security], ["unknown", null, true], r.reason);
+  assert.match(r.reason, why);
+  return r;
+};
+const within = (w) => {
+  const r = w.check();
+  assert.equal(r.verdict, "within", r.reason);
+};
+const small = (w) => w.write("a.txt", "one\ntwo\n");
+
+function withSubmodule(w) {
+  const lib = mkdtempSync(join(tmpdir(), "scope-lib-"));
+  const inLib = (...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...a], { cwd: lib });
+  try {
+    inLib("init", "-q");
+    writeFileSync(join(lib, "core.txt"), "core\n");
+    inLib("add", "core.txt");
+    inLib("commit", "-qm", "lib");
+    w.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "lib");
+    w.git("commit", "-qm", "submodule");
+  } finally { rmSync(lib, { recursive: true, force: true }); }
+}
+const inSub = (w, ...a) => execFileSync("git", a, { cwd: join(w.root, "lib"), encoding: "utf8" });
+
+scenario("an ordinary change beside a clean or an uninitialised submodule is within", {}, (w) => {
+  withSubmodule(w);
+  w.start();
+  small(w);
+  w.write("new.txt", "1\n");
+  within(w);
+  w.git("submodule", "deinit", "-f", "lib");
+  within(w);
+  w.write("lib/loose.txt", "x\n");
+  unknown(w, /lib/);
+});
+
+scenario("an uncommitted edit of a tracked file inside a submodule is unknown", {}, (w) => {
+  withSubmodule(w);
+  w.start();
+  small(w);
+  w.write("lib/core.txt", "hacked\n");
+  unknown(w, /submodule.*lib/);
+  inSub(w, "update-index", "--assume-unchanged", "core.txt");
+  unknown(w, /lib\/core\.txt/);
+});
+
+scenario("a new untracked file inside a submodule is unknown, even when git is told not to show them", {}, (w) => {
+  withSubmodule(w);
+  w.start();
+  small(w);
+  w.write("lib/new.txt", "x\n");
+  unknown(w, /submodule.*lib/);
+  inSub(w, "config", "status.showUntrackedFiles", "no");
+  w.git("config", "submodule.lib.ignore", "all");
+  unknown(w, /submodule.*lib/);
+});
+
+scenario("a submodule git cannot inspect is unknown", {}, (w) => {
+  withSubmodule(w);
+  w.start();
+  small(w);
+  w.write("lib/.git", "gitdir: /nonexistent\n");
+  unknown(w, /git/);
+});
+
+scenario("a nested repository from before the start is unknown, since edits inside it are invisible", {}, (w) => {
+  mkdirSync(join(w.root, "nested"));
+  const git = (...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...a], { cwd: join(w.root, "nested") });
+  git("init", "-q");
+  git("commit", "-q", "--allow-empty", "-m", "n");
+  w.start();
+  small(w);
+  w.write("nested/new.txt", "x\n");
+  unknown(w, /nested/);
+});
+
+for (const flag of ["--assume-unchanged", "--skip-worktree"]) {
+  scenario(`an edit hidden by ${flag} is unknown`, {}, (w) => {
+    w.start();
+    small(w);
+    w.git("update-index", flag, "auth/Token.kt");
+    w.write("auth/Token.kt", "hacked\n");
+    unknown(w, /auth\/Token\.kt/);
+  });
+}
+
+scenario("a sparse checkout is within, until a file outside the cone is edited", {}, (w) => {
+  w.write("other/q.txt", "q\n");
+  w.git("add", "other/q.txt");
+  w.git("commit", "-qm", "other");
+  w.git("sparse-checkout", "set", "--cone", "other");
+  w.start();
+  small(w);
+  within(w);
+  w.write("auth/Token.kt", "hacked\n");
+  unknown(w, /auth\/Token\.kt/);
+});
+
+scenario("a changed file behind a clean filter is unknown", {}, (w) => {
+  w.git("config", "filter.pointer.clean", "git hash-object --stdin");
+  w.write(".gitattributes", "*.so filter=pointer\n");
+  w.git("add", ".gitattributes");
+  w.git("commit", "-qm", "attributes");
+  w.start();
+  small(w);
+  within(w);
+  w.write("lib.so", "x\n".repeat(900));
+  unknown(w, /filter.*lib\.so/);
+});
+
+scenario("a binary file that attributes force to be text is unknown", {}, (w) => {
+  w.write(".gitattributes", "*.so diff\n");
+  w.git("add", ".gitattributes");
+  w.git("commit", "-qm", "attributes");
+  w.start();
+  w.write("lib.so", Buffer.from([1, 0, 2, 10]));
+  unknown(w, /binary.*lib\.so/);
+  w.write("lib.so", "text\n");
+  within(w);
+});
+
+scenario("sensitive work committed or staged, then reverted only on disk, is unknown", {}, (w) => {
+  w.start();
+  small(w);
+  w.write("auth/Token.kt", "hacked\n");
+  w.git("add", "auth/Token.kt");
+  w.write("auth/Token.kt", "class Token\n");
+  unknown(w, /staged.*auth\/Token\.kt/);
+  w.git("commit", "-qm", "sneak");
+  unknown(w, /committed.*auth\/Token\.kt/);
+});
+
+scenario("work that was dirty before the start and is committed during the run stays within", {}, (w) => {
+  w.write("auth/Token.kt", "dirty before\n");
+  w.write("auth/New.kt", "untracked before\n");
+  w.start();
+  small(w);
+  w.git("add", "auth/Token.kt", "auth/New.kt");
+  within(w);
+  w.git("commit", "-qm", "earlier work");
+  within(w);
+});
+
+scenario("a start_head that is missing, malformed or gone is unknown", {}, (w) => {
+  w.start();
+  small(w);
+  within(w);
+  const state = w.state();
+  assert.equal(state.start_head, w.git("rev-parse", "HEAD").trim());
+  for (const start_head of [undefined, null, "a".repeat(40), "--output=pwned", 7]) {
+    writeFileSync(join(w.checkpointDir, "_scope.json"), JSON.stringify({ ...state, start_head }));
+    unknown(w, /start|commit/);
+  }
+  assert.equal(existsSync(join(w.root, "pwned")), false);
+});
+
+scenario("a repository without a commit at the start is unknown once it has one", {}, (w) => {
+  rmSync(join(w.root, ".git"), { recursive: true });
+  w.git("init", "-q");
+  w.git("add", "b.txt");
+  w.start();
+  assert.equal(w.state().start_head, null);
+  small(w);
+  within(w);
+  w.git("add", "a.txt");
+  w.git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "first");
+  unknown(w, /commit/);
+});
+
+scenario("touching a file without changing it leaves the verdict alone", {}, (w) => {
+  w.git("config", "diff.autoRefreshIndex", "false");
+  w.start();
+  small(w);
+  utimesSync(join(w.root, "b.txt"), new Date(), new Date(Date.now() + 5000));
+  within(w);
+});
+
+scenario("these conditions never outrank oversize or sensitive", {}, (w) => {
+  w.git("update-index", "--assume-unchanged", "b.txt");
+  w.start();
+  w.write("auth/Token.kt", "changed\n");
+  assert.equal(w.check().verdict, "sensitive");
+  w.write("a.txt", "x\n".repeat(300));
+  assert.equal(w.check().verdict, "oversize");
 });
