@@ -80,6 +80,11 @@
               "required": [
                 "aar_analyst"
               ]
+            },
+            {
+              "required": [
+                "sensitive_paths"
+              ]
             }
           ]
         },
@@ -88,7 +93,7 @@
             "maxItems": 0
           }
         },
-        "description": "Framework (additive) manifests enrich existing phases. They MUST declare `enriches_aspect` and MUST NOT declare `workflow` / `framework_detection` / `hosts_aspects` / `agents_per_phase` / `on_demand_agents` / `aar_analyst` / a non-empty `aspects`."
+        "description": "Framework (additive) manifests enrich existing phases. They MUST declare `enriches_aspect` and MUST NOT declare `workflow` / `framework_detection` / `hosts_aspects` / `agents_per_phase` / `on_demand_agents` / `aar_analyst` / `sensitive_paths` / a non-empty `aspects`."
       }
     },
     {
@@ -425,6 +430,14 @@
     "heal_checks": {
       "type": "array",
       "description": "Shell commands the G1 self-healing loop runs after a guarded phase (compile/lint gates ONLY — never unit tests). Merged across profiles as a de-duplicated union, PRIMARY first. Usually a subset of post_pipeline_checks. Empty for most frameworks. `${CLAUDE_PLUGIN_ROOT}` in a command is bound at manifest load to THIS manifest's plugin directory (ADR-0039) — the orchestrator runs it from the sdlc plugin, where the variable would name the wrong plugin.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "sensitive_paths": {
+      "type": "array",
+      "description": "Foundation only: extra case-insensitive ECMAScript regexes, matched against the repository-relative path, that make a scope-gated phase run whatever the change size. Added to the core list; they cannot remove from it.",
       "items": {
         "type": "string",
         "minLength": 1

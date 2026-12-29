@@ -11,7 +11,7 @@ import {
   mergeProfiles, applyLocalOverrides, parseCostCaps, parseExtensionSkills,
   parseModelOverrides, renderOverridesPrint, renderModelPrint, renderStackPrint,
   mergeRoleExpertise, renderRoleExpertiseBlock, renderSkillsBlock,
-  parseFrameworkOverrides, KNOWN_LOCAL_KEYS,
+  parseFrameworkOverrides, parseScopeLimits, parseSensitivePaths, KNOWN_LOCAL_KEYS,
 } from "../../../plugins/sdlc/tools/resolve/profile.mjs";
 
 const vanilla = {
@@ -589,4 +589,51 @@ test("a model override keyed by an agent that does not exist is dropped and repo
   assert.equal(r.warnings.length, 1);
   assert.match(r.warnings[0], /^WARN: \.sdlc\/model\.local\.json names unknown agent 'android-ba'/);
   assert.match(r.warnings[0], /run \/sdlc:doctor/);
+});
+
+// ---- scope limits and sensitive paths --------------------------------------------------------
+
+test("scope limits: own keys only, null is a value, a bad limit falls back alone", () => {
+  const warnings = [];
+  const limits = parseScopeLimits({
+    "quick-fix": { max_loc: 300 },
+    a: { max_files: null },
+    b: { max_loc: "big", max_files: 2 },
+    c: { max_files: 0 },
+    d: { max_files: 1.5 },
+  }, warnings);
+  assert.deepEqual(limits, { "quick-fix": { max_loc: 300 }, a: { max_files: null }, b: { max_files: 2 }, c: {}, d: {} });
+  assert.deepEqual(warnings, [
+    "WARN: scope_limits.b.max_loc must be an integer >= 1 or null — ignored, using the recipe's own limit",
+    "WARN: scope_limits.c.max_files must be an integer >= 1 or null — ignored, using the recipe's own limit",
+    "WARN: scope_limits.d.max_files must be an integer >= 1 or null — ignored, using the recipe's own limit",
+  ]);
+});
+
+test("scope limits: a wrong shape or a misspelt limit is reported, never fatal", () => {
+  const run = (raw) => { const w = []; return [parseScopeLimits(raw, w), w]; };
+  assert.deepEqual(run(undefined), [{}, []]);
+  assert.deepEqual(run(null), [{}, ["WARN: scope_limits must be a mapping — ignored"]]);
+  assert.deepEqual(run([1]), [{}, ["WARN: scope_limits must be a mapping — ignored"]]);
+  assert.deepEqual(run({ "quick-fix": 300 }), [{}, ["WARN: scope_limits.quick-fix must be a mapping — ignored, using the recipe's own limits"]]);
+  assert.deepEqual(run({ "quick-fix": { max_lines: 300 } }), [{ "quick-fix": {} }, ["WARN: scope_limits.quick-fix: unknown limit 'max_lines' — ignored. Supported: max_files, max_loc"]]);
+});
+
+test("sensitive paths: an invalid pattern is dropped by index and the rest survive", () => {
+  const run = (raw, where = "sensitive_paths") => { const w = []; return [parseSensitivePaths(raw, w, where), w]; };
+  const bad = (i, where = "sensitive_paths") => `WARN: ${where}[${i}] is not a valid pattern — ignored`;
+  assert.deepEqual(run(["([", "legacy/pay"]), [["legacy/pay"], [bad(0)]]);
+  assert.deepEqual(run(["ok", 7, "", " "]), [["ok"], [bad(1), bad(2), bad(3)]], "a blank pattern would match every file");
+  assert.deepEqual(run(["(["], "demo/manifest.yaml sensitive_paths"), [[], [bad(0, "demo/manifest.yaml sensitive_paths")]]);
+  assert.deepEqual(run("legacy"), [[], ["WARN: sensitive_paths must be a list of patterns — ignored"]]);
+  assert.deepEqual(run(undefined), [[], []]);
+});
+
+test("local overrides carry scope_limits and sensitive_paths into the profile, after the foundation's patterns", () => {
+  const { profile } = merged();
+  const r = applyLocalOverrides({ ...profile, sensitive_paths: ["fnd"] }, { scope_limits: { "quick-fix": { max_files: 9 } }, sensitive_paths: ["fnd", "mine"] });
+  assert.deepEqual(r.profile.scope_limits, { "quick-fix": { max_files: 9 } });
+  assert.deepEqual(r.profile.sensitive_paths, ["fnd", "mine"]);
+  assert.deepEqual(r.warnings, []);
+  assert.equal(r.applied.sensitive_paths, "2 pattern(s) added");
 });

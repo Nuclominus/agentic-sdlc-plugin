@@ -15,6 +15,7 @@ import { detectWorktreeGuard, renderWorktreeGuardPrint } from "../../../plugins/
 import { makeFixture } from "./helpers/git-fixture.mjs";
 import { writeState } from "../../../plugins/sdlc/tools/land/state.mjs";
 import { digestEnvelope, digestFrom, planFileDir, blocksFrom, BLOCK_MARKERS, INLINE_LIMIT } from "../../../plugins/sdlc/tools/resolve/digest.mjs";
+import { SCOPE_SENSITIVE_PATHS } from "../../../plugins/sdlc/tools/resolve/skiprules.mjs";
 
 function write(file, content) {
   mkdirSync(join(file, ".."), { recursive: true });
@@ -2188,4 +2189,150 @@ test("triage: a brief without it, or of another kind, selects as before", () => 
       assert.equal(plan.workflow.tier, "profile_default");
     } finally { t.done(); }
   }
+});
+
+// ---------------------------------------------------------------- scope limits and sensitive paths
+
+const SCOPE_LINE = "   scope: up to 5 files, 200 lines; security runs only if a change is larger or touches a sensitive path";
+const scopePrints = (prints) => prints.filter((p) => p.startsWith("   scope:") || p.startsWith("🔧 Scope limits"));
+
+/** Makes the branch's starting diff one safe line, so lightweight-no-db wants to fire. */
+function shrinkDiff(proj, file = "tiny.txt") {
+  const g = (...a) => execFileSync("git", a, { cwd: proj, stdio: "ignore" });
+  g("update-ref", "refs/remotes/origin/main", "HEAD");
+  write(join(proj, file), "one line\n");
+  g("add", file); g("commit", "-qm", "tiny");
+}
+
+test("scope: the shipped quick-fix resolves its limits, on a real run and a dry one", () => {
+  const t = triageWorld();
+  try {
+    for (const args of ["", "--dry-run"]) {
+      const { plan, prints } = t.run(args);
+      assert.deepEqual(plan.scope, { max_files: 5, max_loc: 200, sensitive_paths: SCOPE_SENSITIVE_PATHS }, args);
+      assert.deepEqual(scopePrints(prints), [SCOPE_LINE], args);
+    }
+  } finally { t.done(); }
+});
+
+test("scope: security of the shipped quick-fix survives a small, safe starting diff", () => {
+  const t = triageWorld();
+  try {
+    execFileSync("git", ["add", "docs"], { cwd: t.w.proj });
+    execFileSync("git", ["commit", "-qm", "brief"], { cwd: t.w.proj });
+    shrinkDiff(t.w.proj);
+    const { plan, prints } = t.run();
+    assert.ok(plan.skip_rules.signals.loc_touched < 50, "the premise: lightweight-no-db would fire here");
+    assert.deepEqual(plan.workflow.resolved_phases.find((p) => p.name === "security")?.gate, { scope: true });
+    assert.deepEqual([plan.skip_rules.applied, plan.skip_rules.withheld], [[], []]);
+    assert.ok(!prints.some((p) => p.includes("lightweight-no-db")));
+    assert.match(plan.profile.phase_prompts_injection.development, /this run may skip the dedicated security phase\./);
+  } finally { t.done(); }
+});
+
+test("scope: a project override replaces one limit, null removes one, and both are announced", () => {
+  const cases = [
+    ["{ max_loc: 300 }", 5, 300, "5 files, 300 lines", "up to 5 files, 300 lines; security runs only if a change is larger or touches a sensitive path"],
+    ["{ max_files: null }", null, 200, "no file limit, 200 lines", "no file limit, up to 200 lines; security runs only if a change is larger or touches a sensitive path"],
+    ["{ max_loc: null }", 5, null, "5 files, no line limit", "up to 5 files, no line limit; security runs only if a change is larger or touches a sensitive path"],
+    ["{ max_files: null, max_loc: null }", null, null, "no file limit, no line limit", "no file limit, no line limit; security runs only if a change touches a sensitive path"],
+  ];
+  for (const [entry, files, loc, now, line] of cases) {
+    const t = triageWorld({ localYaml: `scope_limits:\n  quick-fix: ${entry}\n  some-other: { max_loc: 9 }\n` });
+    try {
+      const { plan, prints, warnings } = t.run("--dry-run");
+      assert.deepEqual([plan.scope.max_files, plan.scope.max_loc], [files, loc], entry);
+      assert.deepEqual(scopePrints(prints), [
+        `   scope: ${line}`,
+        `🔧 Scope limits overridden by .sdlc/sdlc.local.yaml: ${now} (was 5 files, 200 lines)`,
+      ]);
+      assert.ok(!warnings.some((x) => x.includes("scope_limits")), "an entry for another recipe is silent");
+    } finally { t.done(); }
+  }
+});
+
+test("scope: an invalid override warns and announces nothing", () => {
+  const t = triageWorld({ localYaml: "scope_limits:\n  quick-fix: { max_loc: \"big\" }\n" });
+  try {
+    const { plan, prints } = t.run();
+    assert.equal(plan.scope.max_loc, 200);
+    assert.ok(prints.includes("WARN: scope_limits.quick-fix.max_loc must be an integer >= 1 or null — ignored, using the recipe's own limit"));
+    assert.deepEqual(scopePrints(prints), [SCOPE_LINE]);
+  } finally { t.done(); }
+});
+
+test("scope: a recipe without a scope gate has none, and an override for it is reported", () => {
+  const w = world({ localYaml: "scope_limits:\n  demo-flow: { max_loc: 300 }\n" });
+  try {
+    const { plan, halt, prints } = resolvePlan({ cwd: w.proj, args: "", env: w.env });
+    assert.equal(halt, null);
+    assert.equal(plan.scope, null);
+    assert.ok(prints.includes("WARN: scope_limits.demo-flow: this recipe has no scope check — ignored"), prints.join("\n"));
+    assert.deepEqual(scopePrints(prints), []);
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test("scope: a gate without a scope block has no limits; skipping the gated phase leaves no scope", () => {
+  const recipe = "name: demo-flow\nphases:\n  - development\n  - { name: security, gate: { scope: true } }\n";
+  const run = (localYaml) => {
+    const w = world({ recipe, localYaml });
+    try { return resolvePlan({ cwd: w.proj, args: "", env: w.env }); } finally { rmSync(w.dir, { recursive: true, force: true }); }
+  };
+  assert.deepEqual(run(null).plan.scope, { max_files: null, max_loc: null, sensitive_paths: SCOPE_SENSITIVE_PATHS });
+  const skipped = run("skip_phases: [security]\nscope_limits:\n  demo-flow: { max_loc: 300 }\n");
+  assert.equal(skipped.plan.scope, null);
+  assert.deepEqual(scopePrints(skipped.prints), []);
+  assert.ok(!skipped.prints.some((p) => p.includes("no scope check")), "the recipe does have one");
+  assert.match(skipped.plan.profile.phase_prompts_injection.development, /SECURITY-LITE MODE/);
+});
+
+test("scope: sensitive paths join core, foundation and project in order, and a bad pattern never halts", () => {
+  const t = triageWorld({ localYaml: 'sensitive_paths: ["([", "legacy/pay", "auth", "vault"]\n' });
+  try {
+    appendFileSync(join(t.w.plug, "manifest.yaml"), 'sensitive_paths: ["vault", "*bad"]\n');
+    const { plan, halt, prints } = t.run();
+    assert.equal(halt, null);
+    assert.deepEqual(plan.scope.sensitive_paths, [...SCOPE_SENSITIVE_PATHS, "vault", "legacy/pay"]);
+    assert.ok(prints.includes("WARN: sensitive_paths[0] is not a valid pattern — ignored"));
+    assert.ok(prints.includes("WARN: demo/manifest.yaml sensitive_paths[1] is not a valid pattern — ignored"), prints.join("\n"));
+  } finally { t.done(); }
+});
+
+test("scope: the shipped android foundation adds its manifest, network and shrinker files", () => {
+  const w = shippedWorld({ android: true });
+  try {
+    const { plan, halt } = resolvePlan({ cwd: w.proj, args: "fix the tray --workflow=quick-fix --dry-run", env: w.env });
+    assert.equal(halt, null);
+    assert.deepEqual(plan.scope.sensitive_paths,
+      [...SCOPE_SENSITIVE_PATHS, "AndroidManifest\\.xml$", "network_security_config", "proguard", "consumer-rules", "\\.keystore$"]);
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test("scope: --resume of a started run prints neither line, but still computes the scope", () => {
+  const t = triageWorld({ localYaml: "scope_limits:\n  quick-fix: { max_loc: 300 }\n" });
+  try {
+    const before = t.saved(null)();
+    assert.equal(scopePrints(before.prints).length, 2, "nothing is saved yet, so these limits are the run's");
+    const { plan, prints } = t.saved({ workflow: "quick-fix" })();
+    assert.equal(plan.workflow.name, "quick-fix");
+    assert.equal(plan.scope.max_loc, 300);
+    assert.deepEqual(scopePrints(prints), []);
+  } finally { t.done(); }
+});
+
+test("a skip-rule or scope-gate injection is appended to the framework's text, never replaces it", () => {
+  const check = (plan, own) => {
+    const text = plan.profile.phase_prompts_injection.development;
+    assert.ok(text.startsWith("ALPHA RULES\n\nBETA RULES\n\nSECURITY-LITE MODE: "), text);
+    assert.match(text, own);
+  };
+  const t = triageWorld({ frameworks: true });
+  const w = world({ frameworks: true, recipe: "name: demo-flow\nphases:\n  - development\n  - security\n" });
+  try {
+    check(t.run().plan, /this run may skip the dedicated security phase/);
+    shrinkDiff(w.proj);
+    const { plan } = resolvePlan({ cwd: w.proj, args: "", env: w.env });
+    assert.deepEqual(plan.skip_rules.applied.map((a) => a.rule), ["lightweight-no-db"]);
+    check(plan, /this run skipped the dedicated security phase/);
+  } finally { t.done(); rmSync(w.dir, { recursive: true, force: true }); }
 });

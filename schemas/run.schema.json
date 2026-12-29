@@ -23,6 +23,17 @@
         "global": { "type": "object" }
       }
     },
+    "scope": {
+      "type": "object",
+      "description": "plan.scope, copied when the run has a phase with a scope gate. The limits and sensitive-path patterns its real diff is judged by; --resume keeps these instead of re-resolving them. A null limit means none.",
+      "additionalProperties": false,
+      "required": ["max_files", "max_loc", "sensitive_paths"],
+      "properties": {
+        "max_files": { "type": ["integer", "null"], "minimum": 1 },
+        "max_loc": { "type": ["integer", "null"], "minimum": 1 },
+        "sensitive_paths": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      }
+    },
     "stack": { "type": "string" },
     "branch_name": { "type": "string", "minLength": 1 },
     "written_at": { "type": "string", "format": "date-time" },

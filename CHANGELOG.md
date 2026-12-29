@@ -4,6 +4,11 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 ## [Unreleased]
 
+### Fixed
+
+- When a skip-rule dropped `security`, its secret-scan instruction replaced the development text that
+  the foundation, its frameworks and `extra_phase_prompts` had supplied. The two are now joined.
+
 ## [4.8.0] — 2026-12-24
 
 `sdlc` `3.8.1` → `3.9.1`.

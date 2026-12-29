@@ -17,9 +17,9 @@ import { resolveStack } from "./detect.mjs";
 import { preflight } from "./deps.mjs";
 import { loadSkillSets, skillSetRoleRows, skillScope } from "./skillsets.mjs";
 import { catalogReport } from "./catalogs.mjs";
-import { computeDiffSignals, applySkipRules, renderSkipPrint } from "./skiprules.mjs";
+import { computeDiffSignals, applySkipRules, renderSkipPrint, SCOPE_SENSITIVE_PATHS } from "./skiprules.mjs";
 import {
-  mergeProfiles, applyLocalOverrides, parseFrameworkOverrides, parseModelOverrides, renderOverridesPrint, renderModelPrint, renderStackPrint,
+  mergeProfiles, applyLocalOverrides, parseFrameworkOverrides, parseModelOverrides, parseSensitivePaths, renderOverridesPrint, renderModelPrint, renderStackPrint,
   mergeRoleExpertise, renderRoleExpertiseBlock, renderSkillsBlock,
 } from "./profile.mjs";
 import { discoverRecipes, resolveWorkflowName, locateRecipe, validateWorkflow, normalizePhases, validateAcyclic, buildResolvedPhases, renderWorkflowPrint, availableNames, phaseNames, readRunWorkflow } from "./workflow.mjs";
@@ -546,6 +546,9 @@ export function resolveProfile({ cwd = process.cwd(), args = "", env = process.e
   const { profile: base, errors: mergeErrors, warnings: mergeWarnings } = mergeProfiles({ primary, active: activeByAspect, additive, vanilla });
   for (const e of mergeErrors) warn(`WARN: ${e.message}`);
   warnAll(mergeWarnings);
+  const patternWarnings = [];
+  base.sensitive_paths = parseSensitivePaths(primary?.sensitive_paths, patternWarnings, `${stack.source} sensitive_paths`);
+  warnAll(patternWarnings);
 
   // The roster a project's config may legitimately name: what this run dispatches, plus the core's
   // own roles (an on-demand agent is never bound to a phase). A name in neither matches nothing —
@@ -719,6 +722,25 @@ export function resolveSkillScope({ cwd = process.cwd(), env = process.env, mode
   return scope && Object.keys(scope).length ? scope : null;
 }
 
+/** Later text joins earlier text with a blank line, so a skip-rule never erases a framework's rules. */
+function joinInjections(base = {}, extra = {}) {
+  const out = { ...base };
+  for (const [phase, text] of Object.entries(extra)) out[phase] = out[phase] ? `${out[phase]}\n\n${text}` : text;
+  return out;
+}
+
+const counted = (n, noun) => (n === null ? `no ${noun} limit` : `${n} ${noun}${n === 1 ? "" : "s"}`);
+const renderLimits = ({ max_files, max_loc }) => `${counted(max_files, "file")}, ${counted(max_loc, "line")}`;
+
+function renderScopePrint(scope) {
+  const { max_files, max_loc } = scope;
+  const limits = max_files === null && max_loc !== null
+    ? `no file limit, up to ${counted(max_loc, "line")}`
+    : `${max_files === null ? "" : "up to "}${renderLimits(scope)}`;
+  const larger = max_files === null && max_loc === null ? "" : "is larger or ";
+  return `   scope: ${limits}; security runs only if a change ${larger}touches a sensitive path`;
+}
+
 function hasCheckpoints(dir) {
   try { return readdirSync(dir).some((f) => f.endsWith(".json")); } catch { return false; }
 }
@@ -846,12 +868,15 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
   const cycleErrors = validateAcyclic(normalized, resolvedName.name, located.recipe.file);
   if (cycleErrors.length) return { plan: null, prints, warnings, halt: `❌ ${cycleErrors.join("\n❌ ")}` };
 
+  const scopeGated = normalized.filter((p) => p.gate?.scope === true).map((p) => p.name);
+
   // ---- Step 0c applied + Step 1b skip_phases
   const skip = applySkipRules(signals, {
     args,
     phases: normalized.flatMap((p) => (Array.isArray(p.parallel) ? p.parallel : [p.name])),
     forceBa: flag(args, "--force-ba"),
     disabled: flag(args, "--no-skip-rules"),
+    scopeGated,
   });
   const skipPrint = renderSkipPrint(skip.applied, skip.withheld);
   if (skipPrint) prints.push(skipPrint);
@@ -861,6 +886,23 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
   warnAll(built.warnings);
   if (built.halt) return { plan: null, prints, warnings, halt: built.halt };
   prints.push(renderWorkflowPrint(resolvedName.name, built.phases));
+
+  // ---- Step 1d-scope: the limits the scope gate will judge the real diff by
+  const scopeOverride = Object.hasOwn(effective.scope_limits, resolvedName.name) ? effective.scope_limits[resolvedName.name] : null;
+  if (scopeOverride && !scopeGated.length) warn(`WARN: scope_limits.${resolvedName.name}: this recipe has no scope check — ignored`);
+  let scope = null;
+  if (built.phases.some((p) => p.gate?.scope === true)) {
+    const own = { max_files: null, max_loc: null, ...located.recipe.doc.scope };
+    scope = { ...own, ...scopeOverride, sensitive_paths: [...new Set([...SCOPE_SENSITIVE_PATHS, ...effective.sensitive_paths])] };
+    // A resumed run is judged by the limits saved in its _run.json, so these would mislead.
+    const saved = resumeSlug && existsSync(join(cwd, "docs", "plans", resumeSlug, ".checkpoint", "_run.json"));
+    if (!saved) {
+      prints.push(renderScopePrint(scope));
+      if (scopeOverride && Object.keys(scopeOverride).length) {
+        prints.push(`🔧 Scope limits overridden by ${PROJECT_DIR}/sdlc.local.yaml: ${renderLimits(scope)} (was ${renderLimits(own)})`);
+      }
+    }
+  }
 
   // A recipe names PHASES; the core manifest binds the agent. A phase nothing binds is not a
   // crash — the orchestrator's 3a skips it — but it must be said before the run, not discovered
@@ -968,10 +1010,11 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
       overridden: resolvedName.name !== triaged.name,
     },
     policy: policyBlock,
+    scope,
     profile: {
       agents_per_phase: effective.agents_per_phase,
       convention_skills: effective.convention_skills,
-      phase_prompts_injection: { ...effective.phase_prompts_injection, ...skip.injections },
+      phase_prompts_injection: joinInjections(effective.phase_prompts_injection, skip.injections),
       post_pipeline_checks: effective.post_pipeline_checks,
       heal_checks: effective.heal_checks,
       phase_command_overrides: effective.phase_command_overrides,

@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   applySkipRules, computeDiffSignals, resolveBaseRef, renderSkipPrint, SAFE_DEFAULTS, locAtLeast,
+  SCOPE_SENSITIVE_PATHS, SECURITY_LITE_INJECTION, SCOPE_GATED_INJECTION,
 } from "../../../plugins/sdlc/tools/resolve/skiprules.mjs";
 
 const PHASES = ["business_analysis", "development", "qa", "security", "documentation"];
@@ -292,4 +293,41 @@ test("the print reports withheld rules, alone or after the applied ones", () => 
   assert.match(renderSkipPrint([], withheld), /^🛡️ Skip-rules withheld:\n {3}lightweight-no-db → kept security: empty$/);
   const both = renderSkipPrint([{ rule: "config-only", phase_skipped: "qa", reason: "because" }], withheld);
   assert.match(both, /^✂️ Skip-rules applied:\n.*\n🛡️ Skip-rules withheld:\n/);
+});
+
+// ---------------------------------------------------------------- phases with a scope gate
+
+const SMALL_SAFE = { ...SAFE_DEFAULTS, degraded: false, has_migrations: false, loc_touched: 10, loc_measured: 10, changed_files: ["src/a.kt"] };
+
+test("a scope-gated security phase is never skipped or withheld by lightweight-no-db", () => {
+  const empty = { ...SMALL_SAFE, changed_files: [], loc_touched: 999999, loc_measured: 0, size_unknown: "the diff is empty" };
+  for (const signals of [SMALL_SAFE, empty]) {
+    const r = applySkipRules(signals, { phases: PHASES, scopeGated: ["security"] });
+    assert.ok(r.phases.includes("security"));
+    assert.deepEqual(r.applied, []);
+    assert.deepEqual(r.withheld, []);
+    assert.equal(r.injections.development, SCOPE_GATED_INJECTION);
+  }
+  const today = applySkipRules(SMALL_SAFE, { phases: PHASES });
+  assert.deepEqual(today.applied.map((a) => a.phase_skipped), ["security"]);
+  assert.equal(today.injections.development, SECURITY_LITE_INJECTION);
+  assert.equal(applySkipRules(empty, { phases: PHASES }).withheld[0].phase_kept, "security");
+});
+
+test("the scope-gated secret scan is owed even when no skip-rule may fire", () => {
+  for (const [signals, opts] of [[SAFE_DEFAULTS, {}], [SMALL_SAFE, { disabled: true }]]) {
+    assert.equal(applySkipRules(signals, { phases: PHASES, scopeGated: ["security"], ...opts }).injections.development, SCOPE_GATED_INJECTION);
+    assert.deepEqual(applySkipRules(signals, { phases: PHASES, ...opts }).injections, {});
+  }
+});
+
+test("the scope-gated text differs from security-lite in its first sentence only", () => {
+  const first = "SECURITY-LITE MODE: this run may skip the dedicated security phase.";
+  assert.ok(SCOPE_GATED_INJECTION.startsWith(first));
+  assert.equal(SCOPE_GATED_INJECTION.slice(first.length), SECURITY_LITE_INJECTION.slice(SECURITY_LITE_INJECTION.indexOf(".") + 1));
+});
+
+test("the core sensitive list covers payments, permissions and migrations", () => {
+  assert.deepEqual(SCOPE_SENSITIVE_PATHS, ["auth", "password", "crypt", "secret", "token", "jwt", "session", "billing",
+    "payment", "purchase", "subscription", "permission", "consent", "migration"]);
 });
