@@ -60,7 +60,7 @@ const onDisk = (path) => { try { lstatSync(path); return true; } catch { return 
 
 // ---------------------------------------------------------------- what is dirty
 
-/** Map of path → { sub, nested, untracked, removed, staged, unmerged, pair }; `pair` is the other side of a staged rename. */
+/** Map of path → { sub, nested, untracked, removed, unmerged, pair }; `pair` is the other side of a staged rename. */
 function dirtyFiles(root) {
   const files = new Map();
   const fields = must(root, ["--no-optional-locks", "-c", "status.renames=true", "-c", "diff.renames=true",
@@ -79,13 +79,13 @@ function dirtyFiles(root) {
     const parts = f.split(" ");
     const path = parts.slice(skip).join(" ");
     const sub = parts[2][0] === "S" ? (parts[2][1] === "C" || parts[1][0] !== "." ? "moved" : "inside") : null;
-    const entry = { sub, removed: parts[1][0] === "D", staged: parts[1][0] !== ".", unmerged: f[0] === "u" };
+    const entry = { sub, removed: parts[1][0] === "D", unmerged: f[0] === "u" };
     if (f[0] === "2") {
       const from = fields[++i];
       // A copy (`C`) leaves its source as it is; only a rename removes it.
       if (parts[8][0] === "R") {
         entry.pair = from;
-        files.set(from, { ...files.get(from), removed: true, staged: true, pair: path });
+        files.set(from, { ...files.get(from), removed: true, pair: path });
       }
     }
     files.set(path, { ...files.get(path), ...entry });
@@ -232,9 +232,20 @@ function linesOf({ committed, left_uncommitted, mixed, warnings }) {
 
 const NAMES = ["-z", "--name-only", "--no-renames", "--ignore-submodules=none", "--no-relative"];
 
+/** The paths whose entry in the prepared index is not what git computes from the disk without any cached file times. */
+function staleEntries(root, paths, env, file) {
+  const fresh = { GIT_INDEX_FILE: file };
+  must(root, ["read-tree", "--no-recurse-submodules", "HEAD"], { env: fresh });
+  must(root, ["update-index", "--add", "--remove", "--replace", "-z", "--stdin"], { env: fresh, input: nul(paths) });
+  const entries = (from) => new Map(list(must(root, ["ls-files", "-s", "-z"], { env: from })).map((e) => [e.slice(e.indexOf("\t") + 1), e]));
+  const [prepared, computed] = [entries(env), entries(fresh)];
+  return paths.filter((p) => prepared.get(p) !== computed.get(p));
+}
+
 // The commit is built in a copy of the index, so a failure leaves the real one untouched and other staged files stay out.
 function commitPaths(root, paths, files, messageFile) {
   const tmp = mkdtempSync(join(tmpdir(), "sdlc-commit-"));
+  let unchanged;
   try {
     const env = { GIT_INDEX_FILE: join(tmp, "index") };
     const real = resolve(root, must(root, ["rev-parse", "--git-path", "index"]).replace(/\r?\n$/, ""));
@@ -253,17 +264,17 @@ function commitPaths(root, paths, files, messageFile) {
     const changed = list(must(root, ["diff-index", "--cached", "-r", ...NAMES, "HEAD"], { env }));
     const extra = changed.filter((p) => !paths.includes(p));
     if (extra.length) throw new Error(`the commit would also change files that were not selected: ${all(extra, SHOWN)}`);
-    // Only a staged version that the disk no longer holds can be dirty and still give nothing to commit.
-    const lost = paths.filter((p) => !changed.includes(p) && !files.get(p).staged);
+    unchanged = paths.filter((p) => !changed.includes(p));
+    const lost = unchanged.length ? staleEntries(root, unchanged, env, join(tmp, "check")) : [];
     if (lost.length) throw new Error(`the commit would miss selected files: ${all(lost, SHOWN)}`);
-    if (!changed.length) return { committed: [] };
+    if (!changed.length) return { committed: [], unchanged };
     const r = run(root, ["commit", "-q", "--cleanup=whitespace", "-F", messageFile], { env });
     if (r.code !== 0) throw new Error(`git commit failed: ${why(r.err) || `exit code ${r.code} and no message; a hook may have refused it`}`);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
   const committed = list(must(root, ["diff-tree", "-r", "--no-commit-id", ...NAMES, "HEAD"]));
   const refresh = run(root, ["reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: nul(committed.map((p) => `:(top,literal)${p}`)) });
   return {
-    committed,
+    committed, unchanged,
     warning: refresh.code === 0 ? null : `the commit was made, but git could not refresh the index (${why(refresh.err)}), so the committed files may show as changed`,
   };
 }
@@ -305,6 +316,7 @@ export function commitLeftovers({ runDir, cwd = process.cwd() }) {
     if (!first) return "no phase report names it, and the state before this phase was not recorded";
     return first.has(path) ? "it already had uncommitted changes before this phase, and no phase report names it" : null;
   };
+  let unchanged = [];
   const chosen = new Set([...files].filter(([path, entry]) => reasonFor(path, entry) === null).map(([path]) => path));
   for (const path of [...chosen]) {
     const { pair } = files.get(path);
@@ -320,7 +332,10 @@ export function commitLeftovers({ runDir, cwd = process.cwd() }) {
     const left_uncommitted = [...added.length ? dirtyFiles(root) : files]
       .filter(([path]) => !skip(path) || wanted.has(path))
       .map(([path, entry]) => ({
-        path, reason: chosen.has(path) ? (failed ? "the commit was not made" : "it still differs from the last commit") : reasonFor(path, entry) ?? "it changed during the commit",
+        path,
+        reason: unchanged.includes(path) ? "no change to commit, for example only line endings"
+          : chosen.has(path) ? (failed ? "the commit was not made" : "it still differs from the last commit")
+            : reasonFor(path, entry) ?? "it changed during the commit",
       }));
     const result = { committed, left_uncommitted, mixed, warnings };
     return { ...result, lines: linesOf(result) };
@@ -337,9 +352,10 @@ export function commitLeftovers({ runDir, cwd = process.cwd() }) {
     try { to = pushTarget(root, branch, pr); } catch { to = { remote: null, target: branch }; }
     warnings.push(...guardBase(root, { branch, ...to }, pr));
     if (!read("05-message.txt").trim()) throw new Error("the commit message in 05-message.txt is empty");
-    const { committed, warning } = commitPaths(root, [...chosen], files, join(runDir, "05-message.txt"));
-    if (warning) warnings.push(warning);
-    return finish(committed);
+    const made = commitPaths(root, [...chosen], files, join(runDir, "05-message.txt"));
+    unchanged = made.unchanged;
+    if (made.warning) warnings.push(made.warning);
+    return finish(made.committed);
   } catch (e) {
     e.result = finish([], true);
     throw e;

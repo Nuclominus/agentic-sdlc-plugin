@@ -347,6 +347,54 @@ test("a staged change that the disk no longer holds is no commit and stays stage
   assert.equal(w.git("show", ":seed.txt"), "staged\n");
 });
 
+test("a selected file with no change to commit is left with a reason and blocks nothing", () => {
+  const cases = {
+    "autocrlf=true": (w) => { w.git("config", "core.autocrlf", "true"); w.write("seed.txt", "seed\r\n"); },
+    "autocrlf=input": (w) => { w.git("config", "core.autocrlf", "input"); w.write("seed.txt", "seed\r\n"); },
+    "text=auto": (w) => { writeFileSync(join(w.root, ".git", "info", "attributes"), "* text=auto\n"); w.write("seed.txt", "seed\r\n"); },
+    "clean filter": (w) => {
+      writeFileSync(join(w.root, ".git", "info", "attributes"), "seed.txt filter=f\n");
+      w.git("config", "filter.f.clean", "grep -v local");
+      w.write("seed.txt", "seed\nlocal\n");
+    },
+  };
+  for (const [label, setup] of Object.entries(cases)) {
+    const w = world();
+    mkdirSync(join(w.root, ".git", "info"), { recursive: true });
+    setup(w);
+    w.start();
+    w.write("note.md", "1\n");
+    const r = w.commit(["seed.txt", "note.md"]);
+    assert.deepEqual([r.code, r.committed, leftPaths(r)], [0, ["note.md"], ["seed.txt"]], `${label} ${JSON.stringify(r)}`);
+    assert.equal(r.left_uncommitted[0].reason, "no change to commit, for example only line endings", label);
+  }
+  const w = world();
+  w.write("planned.txt", "1\n");
+  w.git("add", "-N", "planned.txt");
+  rmSync(join(w.root, "planned.txt"));
+  w.write("note.md", "1\n");
+  w.start();
+  const r = w.commit(["planned.txt", "note.md"]);
+  assert.deepEqual([r.code, r.committed, leftPaths(r)], [0, ["note.md"], ["planned.txt"]], JSON.stringify(r));
+  assert.match(r.left_uncommitted[0].reason, /no change to commit/);
+});
+
+test("a selected file whose prepared entry is not what git computes for the disk is refused", () => {
+  const w = world();
+  mkdirSync(join(w.root, ".git", "info"), { recursive: true });
+  writeFileSync(join(w.root, ".git", "info", "attributes"), "seed.txt filter=f\n");
+  // Gives the committed text to the commit's own index only, as a stale entry would.
+  w.git("config", "filter.f.clean", 'case "$GIT_INDEX_FILE" in */index) cat >/dev/null; echo seed;; *) cat;; esac');
+  w.write("seed.txt", "a real change\n");
+  w.start();
+  w.write("note.md", "1\n");
+  const before = w.head();
+  const r = w.commit(["seed.txt", "note.md"]);
+  assert.equal(r.code, 2, JSON.stringify(r));
+  assert.match(r.error, /would miss selected files: seed\.txt/);
+  assert.equal(w.head(), before);
+});
+
 test("committed and mixed lines name every path; left files are cut with the total", () => {
   const names = Array.from({ length: 25 }, (_, i) => `f${String(i).padStart(2, "0")}.txt`);
   const w = world({ scope: { max_files: 5, max_loc: 200, sensitive_paths: ["auth"] }, files: Object.fromEntries(names.map((n) => [n, "1\n"])) });
