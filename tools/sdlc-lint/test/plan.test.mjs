@@ -2612,3 +2612,12 @@ test("a missing gh is no lookup failure where the GitHub MCP tool can create the
   assert.ok(steps.indexOf("push-branch") < steps.indexOf("**Otherwise**"), "the push, and the check before it, come first either way");
   assert.match(agentText("document-writer"), /^tools: \[.*mcp__github__create_pull_request/m);
 });
+
+test("the writer lists the files it edits itself, and the lookup tells a fork's pull request", () => {
+  const steps = writerSteps();
+  const first = steps.slice(0, steps.indexOf("\n1. **"));
+  assert.match(first, /each file you create or edit[^]*`docs\/plans\/\{task_slug\}\/05-own\.txt`/);
+  assert.match(first, /keep the lines it already has/);
+  assert.match(steps, /files in `05-paths\.txt` and `05-own\.txt`/);
+  assert.match(steps, /gh pr view --json state,url,body,headRefName,baseRefName,isCrossRepository/);
+});

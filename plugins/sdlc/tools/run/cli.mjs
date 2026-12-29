@@ -33,7 +33,7 @@ function usage() {
   console.error("       delta <slug-or-dir> --phase <name> --report <path> [--pass <label> | --from <phase>] [--json]");
   console.error("       scope <slug-or-dir> [--start | --answer continue|stop] [--json]");
   console.error("       scope <slug-or-dir> --history | --push [--answer push|stop] [--json]");
-  console.error("       leftovers <run-dir> --start | --commit [--json]   (--commit reads 05-paths.txt and 05-message.txt from the run dir)");
+  console.error("       leftovers <run-dir> --start | --commit [--json]   (--commit reads 05-paths.txt, 05-own.txt and 05-message.txt from the run dir)");
   console.error("       push-branch <run-dir> [--json]   (reads 05-pr.json from the run dir when it is there)");
   console.error("       pr-body <run-dir> [--json]   (merges 05-section.md into the body of 05-pr.json and writes 05-pr.md)");
   return 2;

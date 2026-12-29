@@ -5,13 +5,13 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mergeBody } from "../lib/run.mjs";
+import { mergeBody, repoId } from "../lib/run.mjs";
 
 const CLI = join(resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", ".."), "plugins", "sdlc", "tools", "run", "cli.mjs");
 const ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 
 /** A repository on branch `fix` with a bare `origin` whose default branch is `main`. */
-function world({ project = "", files = {}, branch = "fix", remote = true, scope = null } = {}) {
+function world({ project = "", files = {}, branch = "fix", remote = true, scope = null, env = {} } = {}) {
   const top = realpathSync(mkdtempSync(join(tmpdir(), "publish-")));
   const root = join(top, "repo");
   const cwd = join(root, project);
@@ -36,11 +36,12 @@ function world({ project = "", files = {}, branch = "fix", remote = true, scope 
   const runId = (run_id) => writeFileSync(join(dir, ".checkpoint", "_run.json"), JSON.stringify({ run_id, ...(scope ? { scope } : {}) }));
   runId("r1");
   const cli = (...a) => {
-    const r = spawnSync("node", [CLI, ...a, "--json"], { cwd, encoding: "utf8", env: ENV });
+    const r = spawnSync("node", [CLI, ...a, "--json"], { cwd, encoding: "utf8", env: { ...ENV, ...env } });
     return { code: r.status, err: r.stderr, ...(r.stdout ? JSON.parse(r.stdout) : {}) };
   };
   const start = () => cli("leftovers", "docs/plans/x", "--start");
-  const commit = (named = [], message = "fix: leftovers\n", sep = "\n") => {
+  const commit = (named = [], { own = [], message = "fix: leftovers\n", sep = "\n" } = {}) => {
+    writeFileSync(join(dir, "05-own.txt"), own.join(sep));
     writeFileSync(join(dir, "05-paths.txt"), named.join(sep));
     writeFileSync(join(dir, "05-message.txt"), message);
     return cli("leftovers", "docs/plans/x", "--commit");
@@ -54,7 +55,7 @@ const leftPaths = (r) => r.left_uncommitted.map((e) => e.path).sort();
 
 // ---------------------------------------------------------------- leftovers
 
-test("commits named dirty files and files clean at the first call; the rest stays, with a reason", () => {
+test("commits the files the reports name and those the writer lists; the rest stays, with a reason", () => {
   const w = world({ files: { "named.txt": "1\n", "user.txt": "1\n", "staged.txt": "1\n", "note.md": "1\n" } });
   w.write("named.txt", "2\n");
   w.write("user.txt", "2\n");
@@ -64,16 +65,19 @@ test("commits named dirty files and files clean at the first call; the rest stay
   w.write("note.md", "2\n");
   w.write("new-note.md", "n\n");
   w.write("user.txt", "2\nand the writer\n");
-  const r = w.commit(["named.txt", "seed.txt", "gone.txt", ""]);
+  w.write("tool-output.txt", "a tool wrote this\n");
+  const r = w.commit(["named.txt", "seed.txt", "gone.txt", ""], { own: ["note.md", "new-note.md", "user.txt"] });
   assert.equal(r.code, 0, JSON.stringify(r));
   assert.deepEqual(r.committed, ["named.txt", "new-note.md", "note.md"]);
   assert.deepEqual(w.inHead(), r.committed);
-  assert.deepEqual(leftPaths(r), ["staged.txt", "user.txt"]);
-  for (const e of r.left_uncommitted) assert.match(e.reason, /before this phase/);
+  assert.deepEqual(leftPaths(r), ["staged.txt", "tool-output.txt", "user.txt"]);
+  const why = Object.fromEntries(r.left_uncommitted.map((e) => [e.path, e.reason]));
+  assert.match(why["user.txt"], /before this phase/);
+  for (const p of ["staged.txt", "tool-output.txt"]) assert.equal(why[p], "no phase report and no note of this phase names it");
   assert.equal(w.git("diff", "--cached", "--name-only").trim(), "staged.txt", "the user's staged file stays staged");
   assert.equal(w.git("log", "-1", "--format=%B").trim(), "fix: leftovers");
   assert.ok(r.lines.some((l) => /^COMMITTED: named\.txt, new-note\.md, note\.md \(total 3\)$/.test(l)));
-  assert.ok(r.lines.some((l) => /^LEFT_UNCOMMITTED: staged\.txt, user\.txt \(total 2\): /.test(l)));
+  assert.ok(r.lines.some((l) => /^LEFT_UNCOMMITTED: staged\.txt, tool-output\.txt \(total 2\): no phase report/.test(l)));
 });
 
 test("nothing of the run's to commit makes no commit", () => {
@@ -114,7 +118,7 @@ test("unusual names, and names in a project subdirectory, given either way", () 
   w.write("root file.txt", "x\n");
   w.start();
   w.write("app/new\nline.md", "x\n");
-  const r = w.commit([...names.slice(0, 3), ...names.slice(3).map((n) => `app/${n}`), "root file.txt"]);
+  const r = w.commit([...names.slice(0, 3), ...names.slice(3).map((n) => `app/${n}`), "root file.txt"], { own: ["new\nline.md", ""], sep: "\0" });
   assert.equal(r.code, 0, JSON.stringify(r));
   assert.deepEqual(r.committed, [...names.map((n) => `app/${n}`), "app/new\nline.md", "root file.txt"].sort());
   assert.deepEqual(w.inHead(), r.committed);
@@ -127,7 +131,7 @@ test("a NUL-separated list can name a path with a newline, and a project path be
   w.write("x.txt", "user\n");
   w.write("a\nb.txt", "1\n");
   w.start();
-  const r = w.commit(["x.txt", "a\nb.txt"], "m\n", "\0");
+  const r = w.commit(["x.txt", "a\nb.txt"], { sep: "\0" });
   assert.deepEqual(r.committed, ["a\nb.txt"], "x.txt names the clean project file, not the user's root file");
   assert.deepEqual(leftPaths(r), ["x.txt"]);
 });
@@ -164,19 +168,25 @@ test("refuses on a detached HEAD, the base branch or a merge, changing nothing",
   }
 });
 
-test("the base branch is read from the remote when no local record names it, and an unknown one is said", () => {
+test("the remote's default branch is asked for when no local ref names it", () => {
   const w = world({ branch: "main" });
   w.git("remote", "set-head", "origin", "-d");
   w.start();
   w.write("seed.txt", "2\n");
   assert.match(w.commit(["seed.txt"]).error, /base branch/);
-  const lone = world({ remote: false });
-  lone.start();
-  lone.write("seed.txt", "2\n");
-  const r = lone.commit(["seed.txt"]);
-  assert.deepEqual([r.code, r.committed], [0, ["seed.txt"]]);
-  assert.match(r.warnings.join(), /base branch is unknown/);
-  assert.ok(r.lines.some((l) => /^LEFTOVERS_WARNING: .*base branch is unknown/.test(l)));
+  assert.match(w.push().error, /base branch/);
+});
+
+test("an unknown default branch refuses the usual base names and warns for the others", () => {
+  for (const branch of ["main", "master", "develop", "trunk", "fix"]) {
+    const w = world({ remote: false, branch });
+    w.start();
+    w.write("seed.txt", "2\n");
+    const r = w.commit(["seed.txt"]);
+    if (branch !== "fix") { assert.match(r.error ?? "", /default branch[^]*unknown/, branch); continue; }
+    assert.deepEqual([r.code, r.committed], [0, ["seed.txt"]]);
+    assert.ok(r.lines.some((l) => /^LEFTOVERS_WARNING: .*default branch[^]*unknown/.test(l)));
+  }
 });
 
 test("a failing hook leaves the index as it was, returns the reason and hides a secret", () => {
@@ -192,7 +202,7 @@ test("a failing hook leaves the index as it was, returns the reason and hides a 
   chmodSync(hook, 0o755);
   const index = readFileSync(join(w.root, ".git", "index"));
   const before = w.head();
-  const r = w.commit([]);
+  const r = w.commit(["new.txt", "seed.txt"]);
   assert.equal(r.code, 2);
   assert.match(r.error, /lint broke/);
   assert.doesNotMatch(JSON.stringify(r), /abc123/);
@@ -205,7 +215,7 @@ test("an empty commit message fails and commits nothing", () => {
   const w = world();
   w.start();
   w.write("seed.txt", "2\n");
-  const r = w.commit([], "\n");
+  const r = w.commit(["seed.txt"], { message: "\n" });
   assert.equal(r.code, 2);
   assert.match(r.error, /message/i);
 });
@@ -216,24 +226,27 @@ test("a repeated phase keeps the first record and both lists; a new run starts i
   assert.equal(w.start().kept, false);
   w.write("note.md", "written before a crash\n");
   assert.equal(w.start().kept, true);
-  assert.deepEqual(w.commit().committed, ["note.md"]);
+  w.write("seed.txt", "the user, between the crash and the resume\n");
+  const resumed = w.commit([], { own: ["note.md"] });
+  assert.deepEqual([resumed.committed, leftPaths(resumed)], [["note.md"], ["seed.txt", "user.txt"]]);
   w.write("second.md", "2\n");
   w.start();
-  const again = w.commit();
-  assert.deepEqual([again.committed, leftPaths(again)], [["note.md", "second.md"], ["user.txt"]]);
+  const again = w.commit([], { own: ["note.md", "second.md"] });
+  assert.deepEqual([again.committed, leftPaths(again)], [["note.md", "second.md"], ["seed.txt", "user.txt"]]);
   assert.deepEqual(w.inHead(), ["second.md"]);
   w.runId("r2");
   w.write("third.md", "3\n");
   assert.equal(w.start().kept, false);
-  const fresh = w.commit();
-  assert.deepEqual([fresh.committed, leftPaths(fresh)], [[], ["third.md", "user.txt"]]);
+  assert.ok(!existsSync(join(w.dir, "05-own.txt")), "an earlier run's list is dropped");
+  const fresh = w.commit([], { own: ["third.md"] });
+  assert.deepEqual([fresh.committed, leftPaths(fresh)], [[], ["seed.txt", "third.md", "user.txt"]]);
 });
 
 test("without a first record only named files are committed", () => {
   const w = world();
   w.write("seed.txt", "2\n");
   w.write("other.txt", "2\n");
-  const r = w.commit(["seed.txt"]);
+  const r = w.commit(["seed.txt"], { own: ["other.txt"] });
   assert.deepEqual([r.committed, leftPaths(r)], [["seed.txt"], ["other.txt"]]);
   assert.match(r.left_uncommitted[0].reason, /not recorded/);
 });
@@ -281,7 +294,7 @@ test("a new branch goes to origin, and one tracking the base branch never reache
   }
 });
 
-test("the configured push target is used: pushRemote, pushDefault, push.default=upstream, a fork's URL", () => {
+test("the configured push target is used: pushDefault, or the branch that tracks the open PR's head", () => {
   const bare = (w, name) => { const p = join(w.top, name); execFileSync("git", ["init", "-q", "--bare", p], { env: ENV }); return p; };
   const tip = (p, ref) => execFileSync("git", ["rev-parse", ref], { cwd: p, encoding: "utf8" }).trim();
   const a = world();
@@ -289,13 +302,6 @@ test("the configured push target is used: pushRemote, pushDefault, push.default=
   a.git("remote", "add", "fork", fork);
   a.git("config", "remote.pushDefault", "fork");
   assert.deepEqual([a.push().remote, tip(fork, "fix")], ["fork", a.head()]);
-  const b = world();
-  const url = bare(b, "fork.git");
-  for (const [k, v] of [["remote", url], ["pushRemote", url], ["merge", "refs/heads/main"]]) b.git("config", `branch.fix.${k}`, v);
-  b.pr({ state: "OPEN", headRefName: "main", baseRefName: "main" });
-  const r = b.push();
-  assert.deepEqual([r.code, r.target], [0, "main"], JSON.stringify(r));
-  assert.equal(tip(url, "main"), b.head(), "a fork's own main is not the base branch");
   const c = world();
   c.git("push", "-q", "origin", "fix:shared");
   c.git("branch", "-q", "--set-upstream-to=origin/shared");
@@ -340,6 +346,76 @@ test("a rejected or failed push returns the reason and is never forced", () => {
   const g = gone.push();
   assert.equal(g.code, 2);
   assert.doesNotMatch(JSON.stringify(g), /hunter2/);
+});
+
+test("the default branch is protected whatever the pull request says, and a closed one protects nothing", () => {
+  const a = world({ branch: "main" });
+  a.pr({ state: "OPEN", baseRefName: "release", headRefName: "main" });
+  a.start();
+  a.write("seed.txt", "2\n");
+  assert.match(a.commit(["seed.txt"]).error, /base branch/);
+  assert.match(a.push().error, /base branch/);
+  const b = world({ branch: "release" });
+  b.pr({ state: "OPEN", baseRefName: "release" });
+  assert.match(b.push().error, /base branch/);
+  b.pr({ state: "CLOSED", baseRefName: "release" });
+  assert.equal(b.push().code, 0);
+});
+
+test("the default branch is the one of the remote pushed to", () => {
+  const w = world({ branch: "stable" });
+  const other = join(w.top, "other.git");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "stable", other], { env: ENV });
+  w.git("push", "-q", other, "main:stable");
+  w.git("remote", "add", "other", other);
+  w.git("config", "remote.pushDefault", "other");
+  assert.match(w.push().error, /base branch/);
+  w.start();
+  w.write("seed.txt", "2\n");
+  assert.match(w.commit(["seed.txt"]).error, /base branch/);
+});
+
+test("repository addresses normalise to host, owner and name; anything else proves nothing", () => {
+  for (const url of ["https://github.com/Own/Repo.git", "https://user:pw@GitHub.com:443/own/repo/", "git@github.com:own/repo.git", "ssh://git@github.com:22/own/repo.git/", "github.com:/own/repo", "git://github.com/own/repo"]) {
+    assert.equal(repoId(url), "github.com/own/repo", url);
+  }
+  for (const url of ["/srv/git/repo.git", "../repo", "file:///srv/own/repo", "C:\\git\\repo", "https://github.com/repo", "", null]) assert.equal(repoId(url), null, String(url));
+});
+
+// A stand-in for ssh that serves <top>/hub/<owner>/<repo>.git, so real addresses need no network.
+function hub({ remoteUrl, prUrl, cross = true }) {
+  const env = { GIT_SSH_VARIANT: "ssh" };
+  const w = world({ branch: "owner/main", env });
+  const ssh = join(w.top, "ssh.sh");
+  writeFileSync(ssh, `#!/bin/sh\ncd "${w.top}/hub" || exit 1\nfor last; do :; done\neval "$last"\n`);
+  chmodSync(ssh, 0o755);
+  env.GIT_SSH_COMMAND = ssh;
+  for (const r of ["me/repo.git", "own/repo.git"]) execFileSync("git", ["init", "-q", "--bare", "-b", "main", join(w.top, "hub", r)], { env: ENV });
+  for (const r of ["me/repo.git", "own/repo.git"]) w.git("push", "-q", join(w.top, "hub", r), "main:main");
+  for (const [k, v] of [["remote", remoteUrl], ["pushRemote", remoteUrl], ["merge", "refs/heads/main"]]) w.git("config", `branch.owner/main.${k}`, v);
+  w.git("commit", "-q", "--allow-empty", "-m", "c");
+  w.pr({ state: "OPEN", headRefName: "main", baseRefName: "main", url: prUrl, isCrossRepository: cross });
+  return { ...w, tip: (r) => execFileSync("git", ["rev-parse", "main"], { cwd: join(w.top, "hub", r), encoding: "utf8" }).trim() };
+}
+
+test("a real fork's own main may be pushed; the same repository under another address may not", () => {
+  const pr = "https://github.com/Own/Repo/pull/7";
+  const fork = hub({ remoteUrl: "git@github.com:me/repo.git", prUrl: pr });
+  const r = fork.push();
+  assert.deepEqual([r.code, r.target], [0, "main"], JSON.stringify(r));
+  assert.equal(fork.tip("me/repo.git"), fork.head());
+  for (const w of [hub({ remoteUrl: "git@github.com:own/repo.git", prUrl: pr }), hub({ remoteUrl: "ssh://git@github-alias/own/repo.git", prUrl: pr }),
+    hub({ remoteUrl: "git@github.com:me/repo.git", prUrl: pr, cross: false }), hub({ remoteUrl: "git@github.com:me/repo.git", prUrl: undefined })]) {
+    const before = [w.tip("own/repo.git"), w.tip("me/repo.git")];
+    assert.match(w.push().error ?? "", /base branch/);
+    assert.deepEqual([w.tip("own/repo.git"), w.tip("me/repo.git")], before);
+  }
+});
+
+test("a remote that looks like an option is refused", () => {
+  const w = world();
+  w.git("config", "branch.fix.pushRemote", "--receive-pack=/bin/false");
+  assert.match(w.push().error, /no usable remote/);
 });
 
 // ---------------------------------------------------------------- pr-body

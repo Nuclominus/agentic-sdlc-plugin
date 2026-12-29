@@ -52,6 +52,8 @@ go on.
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" leftovers "docs/plans/{task_slug}" --start
 ```
+From then on (again not in docs repo mode), add each file you create or edit outside `docs/plans/` to
+`docs/plans/{task_slug}/05-own.txt`, one path per line, unquoted; keep the lines it already has.
 
 1. **Pull what you need from the prior phase outputs** — grep or `offset`/`limit` to the
    sections you will actually cite, not the whole file (see the read-discipline contract
@@ -64,15 +66,14 @@ node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" leftovers "docs/plans/{task_slug}
    - `docs/plans/{task_slug}/04-security.md`
 
 2. **Find the PR and commit the run's leftover files** (not in docs repo mode), after your last edit:
-   1. `gh pr view --json state,url,body,headRefName,baseRefName > "docs/plans/{task_slug}/05-pr.json"`.
+   1. `gh pr view --json state,url,body,headRefName,baseRefName,isCrossRepository > "docs/plans/{task_slug}/05-pr.json"`.
       The error "no pull requests found" means there is no PR. If `gh` is not installed (command not
       found) and `mcp__github__create_pull_request` is available, go on as if there is no PR.
       On any other failure stop here: return the "PR creation failed" form with that reason.
    2. Write two files in `docs/plans/{task_slug}/`. `05-paths.txt`: every path a phase report (not a
       plan) names as created, changed, renamed or deleted, one per line, unquoted. `05-message.txt`: a
       commit message in the project's format that says what the change does.
-   3. Run the command below. It commits those files and the ones you edited, and nothing of the
-      user's. Copy each entry of its `lines` into your return value, whatever happens later. If it
+   3. Run the command below. It commits only files in `05-paths.txt` and `05-own.txt`. Copy each entry of its `lines` into your return value, whatever happens later. If it
       exits non-zero, push nothing and return the "PR creation failed" form with its `error`.
       ```bash
       node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" leftovers "docs/plans/{task_slug}" --commit --json

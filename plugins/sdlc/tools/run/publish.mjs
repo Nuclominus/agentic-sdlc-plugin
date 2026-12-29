@@ -10,6 +10,7 @@ import { unattendedEnv } from "../land/git.mjs";
 import { SECRET_WORDS } from "../resolve/skiprules.mjs";
 
 export const LEFTOVERS_FILE = "_leftovers.json";
+const OWN_FILE = "05-own.txt";
 const SHOWN = 20;
 
 function run(cwd, args, { input, env } = {}) {
@@ -117,6 +118,7 @@ export function startLeftovers({ runDir, cwd = process.cwd() }) {
   const skip = neverCommitted(prefix);
   const dirty = [...dirtyFiles(root).keys()].filter((p) => !skip(p));
   writeRecord(runDir, { run: id, dirty, committed: [], mixed: [] });
+  rmSync(join(runDir, OWN_FILE), { force: true });
   return { kept: false, dirty: dirty.length };
 }
 
@@ -129,14 +131,47 @@ function readPr(runDir) {
   } catch { return null; }
 }
 
-function baseBranch(root, pr) {
-  if (typeof pr?.baseRefName === "string" && pr.baseRefName) return pr.baseRefName;
-  const local = line(root, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
-  if (local) return local.replace(/^refs\/remotes\/origin\//, "");
-  if (!line(root, ["remote", "get-url", "origin"])) return null;
-  const r = spawnSync("git", ["ls-remote", "--symref", "origin", "HEAD"],
+const USUAL_BASES = /^(main|master|develop|trunk)$/i;
+
+/** Default branches of `remote`: the local record can be stale, so the remote is asked as well. */
+function defaultBranches(root, remote) {
+  const prefix = `refs/remotes/${remote}/`;
+  const local = line(root, ["symbolic-ref", "--quiet", `${prefix}HEAD`]);
+  const r = spawnSync("git", ["ls-remote", "--symref", "--", remote, "HEAD"],
     { cwd: root, encoding: "utf8", timeout: 20000, env: { ...process.env, ...unattendedEnv(root) } });
-  return /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(r.stdout ?? "")?.[1] ?? null;
+  const asked = r.status === 0 ? /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(r.stdout ?? "")?.[1] : null;
+  return [local?.startsWith(prefix) ? local.slice(prefix.length) : null, asked].filter(Boolean);
+}
+
+/** `host/owner/name` in lower case, or null for an address that proves nothing, such as a local path. */
+export function repoId(url) {
+  const text = String(url ?? "").trim();
+  const m = /^(?:https?|ssh|git):\/\/(?:[^@/]*@)?([^:/]+)(?::\d+)?\/(.+)$/i.exec(text) ??
+    (text.includes("://") ? null : /^(?:[^@/\\]+@)?([^:/\\]{2,}):(.+)$/.exec(text));
+  const path = m?.[2].replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "").replace(/\/+$/, "");
+  return path && /^[^/\s]+(\/[^/\s]+)+$/.test(path) ? `${m[1]}/${path}`.toLowerCase() : null;
+}
+
+// Another host can be an alias of the same one, so only a different owner/name proves a different repository.
+function onAFork(root, remote, target, pr) {
+  if (pr?.state !== "OPEN" || pr.isCrossRepository !== true || pr.headRefName !== target) return false;
+  const base = repoId(String(pr.url ?? "").replace(/\/pull\/\d+.*$/, ""));
+  const urls = (line(root, ["remote", "get-url", "--push", "--all", remote]) ?? remote).split(/\r?\n/).map(repoId);
+  const name = (id) => id.slice(id.indexOf("/") + 1);
+  return Boolean(base) && urls.every((id) => id && name(id) !== name(base));
+}
+
+/** Throws when the branch or its push target is a base branch; returns the warnings when that cannot be told. */
+function guardBase(root, { branch, remote, target }, pr) {
+  if (remote && onAFork(root, remote, target, pr)) return [];
+  const defaults = remote ? defaultBranches(root, remote) : [];
+  const protectedNames = new Set([...defaults, ...(pr?.state === "OPEN" && pr.baseRefName ? [pr.baseRefName] : [])]);
+  const hit = [branch, target].find((name) => protectedNames.has(name));
+  if (hit) throw new Error(`'${hit}' is the base branch, and this run may not commit or push to it`);
+  if (defaults.length) return [];
+  const usual = [branch, target].find((name) => USUAL_BASES.test(name));
+  if (usual) throw new Error(`the default branch of the remote is unknown, and '${usual}' may be it`);
+  return [`the default branch of the remote is unknown, so '${target}' was not checked against it`];
 }
 
 const currentBranch = (root) => line(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
@@ -197,8 +232,8 @@ function dirtyBeforeRun(runDir, root) {
 }
 
 /**
- * Commits the paths the phase reports name (05-paths.txt) and those clean at the first call, and says why each
- * other dirty file stayed. `committed` and `mixed` add up over every call of the run.
+ * Commits the paths the phase reports name (05-paths.txt) and those the writer lists as its own (05-own.txt) that
+ * were clean at the first call, and says why each other dirty file stayed. `committed` and `mixed` add up over every call of the run.
  */
 export function commitLeftovers({ runDir, cwd = process.cwd() }) {
   const repo = { ...openRepo(cwd), cwd };
@@ -211,13 +246,16 @@ export function commitLeftovers({ runDir, cwd = process.cwd() }) {
   const skip = neverCommitted(repo.prefix);
   const warnings = [];
   const files = dirtyFiles(root);
-  const wanted = named(read("05-paths.txt"), repo, files);
+  const reported = named(read("05-paths.txt"), repo, files);
+  const own = named(existsSync(join(runDir, OWN_FILE)) ? read(OWN_FILE) : "", repo, files);
+  const wanted = new Set([...reported, ...own]);
 
   const reasonFor = (path, entry) => {
     if (skip(path)) return COMMITTED_BY_RULE;
     if (entry.nested) return "it is a separate git repository";
     if (entry.sub === "inside") return "it is a submodule with uncommitted work inside";
-    if (wanted.has(path)) return null;
+    if (reported.has(path)) return null;
+    if (!own.has(path)) return "no phase report and no note of this phase names it";
     if (entry.sub) return "it is a submodule and no phase report names it";
     if (!first) return "no phase report names it, and the state before this phase was not recorded";
     return first.has(path) ? "it already had uncommitted changes before this phase, and no phase report names it" : null;
@@ -249,9 +287,10 @@ export function commitLeftovers({ runDir, cwd = process.cwd() }) {
     if (!branch) throw new Error("HEAD is detached, so there is no branch to commit to");
     const doing = unfinished(root);
     if (doing) throw new Error(`${doing} is in progress`);
-    const base = baseBranch(root, readPr(runDir));
-    if (branch === base) throw new Error(`the current branch '${branch}' is the base branch`);
-    if (!base) warnings.push("the base branch is unknown, so the check against committing to it was skipped");
+    const pr = readPr(runDir);
+    let to;
+    try { to = pushTarget(root, branch, pr); } catch { to = { remote: null, target: branch }; }
+    warnings.push(...guardBase(root, { branch, ...to }, pr));
     if (!read("05-message.txt").trim()) throw new Error("the commit message in 05-message.txt is empty");
     return finish(commitPaths(root, [...chosen], files, join(runDir, "05-message.txt")));
   } catch (e) {
@@ -269,33 +308,30 @@ function pushTarget(root, branch, pr) {
   const own = cfg(`branch.${branch}.pushRemote`);
   const remote = own ?? cfg("remote.pushDefault") ?? upstream ?? "origin";
   const known = (line(root, ["remote"]) ?? "").split(/\r?\n/).includes(remote);
-  if (!known && !/[:/\\]/.test(remote)) throw new Error(`no usable remote: '${remote}' is not configured`);
+  if (!known && (remote.startsWith("-") || !/[:/\\]/.test(remote))) throw new Error(`no usable remote: '${remote}' is not configured`);
   const refspec = known ? line(root, ["for-each-ref", "--format=%(push:remoteref)", `refs/heads/${branch}`]) : null;
-  if (refspec) return { remote, ref: refspec };
+  const to = (ref) => ({ remote, ref, target: ref.replace(/^refs\/heads\//, "") });
+  if (refspec) return to(refspec);
   const merge = remote === upstream ? cfg(`branch.${branch}.merge`)?.replace(/^refs\/heads\//, "") : null;
   // A branch made with `git checkout -b x origin/main` tracks its start point: that is no push target.
   const follows = merge && (own || ["upstream", "tracking"].includes(cfg("push.default")) || (pr?.state === "OPEN" && pr.headRefName === merge));
-  return { remote, ref: `refs/heads/${follows ? merge : branch}` };
+  return to(`refs/heads/${follows ? merge : branch}`);
 }
 
-/** Pushes the current branch to its push target, never with force and never to the base branch. */
+/** Pushes the current branch to its push target, never with force and never to a base branch. */
 export function pushBranch({ runDir, cwd = process.cwd() }) {
   const { root } = openRepo(cwd);
   const branch = currentBranch(root);
   if (!branch) throw new Error("HEAD is detached, so there is no branch to push");
   const pr = readPr(runDir);
-  const { remote, ref } = pushTarget(root, branch, pr);
-  const target = ref.replace(/^refs\/heads\//, "");
-  const base = baseBranch(root, pr);
-  const url = (name) => line(root, ["remote", "get-url", "--push", name]) ?? name;
-  const elsewhere = remote !== "origin" && line(root, ["remote", "get-url", "origin"]) && url(remote) !== url("origin");
-  if (target === base && !elsewhere) throw new Error(`the push target '${target}' is the base branch`);
+  const { remote, ref, target } = pushTarget(root, branch, pr);
+  const warnings = guardBase(root, { branch, remote, target }, pr);
   if (pr?.state === "OPEN" && pr.headRefName && pr.headRefName !== target) {
     throw new Error(`the open pull request is for '${pr.headRefName}', but this branch pushes to '${target}'`);
   }
-  const r = run(root, ["push", remote, `refs/heads/${branch}:${ref}`], { env: unattendedEnv(root) });
+  const r = run(root, ["push", "--", remote, `refs/heads/${branch}:${ref}`], { env: unattendedEnv(root) });
   if (r.code !== 0) throw new Error(`git push failed: ${why(r.err)}`);
-  return { remote: remote.replace(/\/\/[^/@\s]+@/, "//"), branch, target, warnings: base ? [] : ["the base branch is unknown, so the check against pushing to it was skipped"] };
+  return { remote: remote.replace(/\/\/[^/@\s]+@/, "//"), branch, target, warnings };
 }
 
 // ---------------------------------------------------------------- the pull request's text
