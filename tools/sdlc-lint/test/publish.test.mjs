@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mergeBody, repoId } from "../lib/run.mjs";
+import { cleanUrls, mergeBody, repoId } from "../lib/run.mjs";
 
 const CLI = join(resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", ".."), "plugins", "sdlc", "tools", "run", "cli.mjs");
 const ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -610,19 +610,28 @@ test("a push sends this branch only, whatever the user's push settings add", () 
   assert.doesNotMatch(execFileSync("git", ["for-each-ref"], { cwd: join(w.top, "origin.git"), encoding: "utf8" }), /refs\/tags/);
 });
 
-test("every line that holds a secret word is hidden, whatever its shape", () => {
-  const w = world({ files: { "src/token.kt": "1\n" } });
+test("every line that holds a secret word is hidden, whatever its shape and whatever names it repeats", () => {
+  const w = world({ branch: "my-api-key", files: { "src/token.kt": "1\n", db_password: "1\n" } });
   const secret = ["token hunter", "error: password correcthorse", "fatal: secret swordfish", "api_key=abc", "! [rejected] token zebra -> fix (fetch first)",
-    "src/token.kt: password giraffe", "mysrc/token.kt walrus", "src/token.kt=ostrich"];
-  const open = ["src/token.kt:12: line too long", "see https://bob:hunter2@example.com/x?key=badger#panda end", "to postgres://bob:li#on/ti?ger@example.com/db"];
+    "src/token.kt: password giraffe", "mysrc/token.kt walrus", "src/token.kt=ostrich", "src/token.kt:12: line too long",
+    "db_password: badger", "my-api-key = panda", "! [rejected] my-api-key -> my-api-key (fetch first)", "see https://h/x?token=1"];
+  const open = ["lint broke", "see https://bob:hunter2@example.com/x?key=lion#tiger end", "to postgres://bob:li#on/ti?ger@example.com/db"];
   hookFile(w, "pre-commit", `${[...secret, ...open].map((l) => `echo '${l}' >&2`).join("\n")}\nexit 4`);
   w.start();
   w.write("src/token.kt", "2\n");
-  const { error } = w.commit(["src/token.kt"]);
-  assert.doesNotMatch(error, /hunter|correcthorse|swordfish|abc|zebra|giraffe|walrus|ostrich|badger|panda|bob/);
-  assert.match(error, /^git commit failed \(exit code \d+\): /);
-  assert.match(error, /src\/token\.kt:12: line too long/);
-  assert.match(error, /see https:\/\/example\.com\/x\S* end/);
+  w.write("db_password", "2\n");
+  const { error } = w.commit(["src/token.kt", "db_password"]);
+  assert.equal(error, "git commit failed (exit code 1): lint broke; see https://example.com/x end; to postgres://example.com/db"
+    + ` (output lines hidden, as they may hold a secret: ${secret.length}; the user can run \`git commit\` in a terminal to see them)`);
+});
+
+test("output that is hidden whole still gives the step, the exit code, the count and the way to see it", () => {
+  const w = world();
+  hookFile(w, "pre-commit", "echo 'token hunter' >&2\nexit 1");
+  w.start();
+  w.write("seed.txt", "2\n");
+  assert.equal(w.commit(["seed.txt"]).error,
+    "git commit failed (exit code 1): (output lines hidden, as they may hold a secret: 1; the user can run `git commit` in a terminal to see them)");
 });
 
 test("a rejected push of a branch named after a secret word shows git's status and reason", () => {
@@ -633,14 +642,50 @@ test("a rejected push of a branch named after a secret word shows git's status a
   w.git("commit", "-q", "--allow-empty", "-m", "ours");
   const { error } = w.push();
   assert.match(error, /^git push failed \(exit code 1\): ! \[rejected\] +add-token -> add-token \((fetch first|non-fast-forward)\)/);
-  const h = world({ branch: "token" });
+  const h = world({ branch: "add-token" });
   const hook = join(h.top, "origin.git", "hooks", "update");
   mkdirSync(dirname(hook), { recursive: true });
   writeFileSync(hook, "#!/bin/sh\necho 'token hunter' >&2\necho 'add-token zebra' >&2\nexit 1\n");
   chmodSync(hook, 0o755);
   const r = h.push().error;
-  assert.doesNotMatch(r, /hunter|zebra/, "a branch that is only a secret word excuses nothing");
-  assert.match(r, /! \[remote rejected\] +token -> token \(hook declined\)/);
+  assert.doesNotMatch(r, /hunter|zebra/, "the branch's name excuses nothing");
+  assert.match(r, /! \[remote rejected\] +add-token -> add-token \(hook declined\)/);
+  assert.match(r, /lines hidden, .*: [2-9]; .*`git push`/);
+});
+
+test("a forged push status shows no text of its own", () => {
+  const w = world({ branch: "add-token" });
+  const forged = ["! [rejected] walrus -> add-token (fetch first)", "! [rejected] add-token -> ostrich (fetch first)", "! [giraffe] add-token -> add-token (fetch first)",
+    "! [rejected] add-token -> add-token (badger)", "! [rejected] add-token -> add-token (fetch first) panda", "! [rejected] zebra"];
+  hookFile(w, "pre-push", `${forged.map((l) => `echo '${l}' >&2`).join("\n")}\nexit 1`);
+  const { error } = w.push();
+  assert.doesNotMatch(error, /walrus|ostrich|giraffe|badger|panda|zebra/);
+  assert.match(error, /: ! \[rejected\] add-token -> add-token \(\[hidden\]\)/);
+  assert.match(error, /lines hidden, .*: 6;/);
+});
+
+test("no address keeps its user info, query or fragment", () => {
+  for (const c of ["'", '"', "<", ">", "@", "/", "?", "#", ":", "//"]) {
+    for (const address of [`https://bob:a${c}b@host/x`, `//bob:a${c}b@host/x`, `bob:a${c}b@host:x`]) {
+      const clean = cleanUrls(`to '${address}' end`);
+      assert.doesNotMatch(clean, /bob|a\W+b/, address);
+      assert.match(clean, /^to \S*host[/:]x' end$/, address);
+    }
+  }
+  assert.equal(cleanUrls("https://host/x?key=1#part end"), "https://host/x end");
+  for (const text of ["git@host:o/r.git", "mail t@example.com: why?", "a.kt:1: what?"]) assert.equal(cleanUrls(text), text);
+  const w = world();
+  w.git("config", "remote.pushDefault", `file://bob:a'b@${join(w.top, "origin.git")}`);
+  const r = w.push();
+  assert.doesNotMatch(JSON.stringify(r), /bob|a'b/);
+});
+
+test("cleaning a long unbroken word takes linear time", () => {
+  for (const word of ["a".repeat(300_000), "a:".repeat(150_000), "a://".repeat(75_000), "@".repeat(300_000), "'".repeat(300_000)]) {
+    const from = performance.now();
+    cleanUrls(word);
+    assert.ok(performance.now() - from < 1000, word.slice(0, 4));
+  }
 });
 
 test("a remote that looks like an option is refused", () => {
