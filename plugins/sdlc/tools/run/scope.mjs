@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { capAction, readRunPolicyValues, runIdentity } from "./loop.mjs";
 import { loadCheckpoints } from "./reentry.mjs";
-import { blindSpot, measureChange, readVersions, scanAdded, takeBaseline } from "./scope-measure.mjs";
+import { blindSpot, matchPlaces, measureChange, readVersions, scanCommits, scanVersions, takeBaseline } from "./scope-measure.mjs";
 import { SECRET_WORDS } from "../resolve/skiprules.mjs";
 
 export const SCOPE_FILE = "_scope.json";
@@ -127,17 +127,19 @@ export function checkScope({ checkpointDir, cwd = process.cwd(), headless = fals
   else {
     const versions = attempt("read the committed and staged work since the commit at the start (HEAD or that commit may be gone)",
       () => readVersions(change, { files, startHead: state.start_head }));
-    const scan = versions.failed ? versions : attempt("scan the added lines for secret words",
-      () => scanAdded(change, versions.value, new RegExp(SECRET_WORDS, "i")));
-    secret_matches = scan.value ?? [];
+    const words = new RegExp(SECRET_WORDS, "i");
+    const inVersions = versions.failed ? versions : attempt("scan the added lines for secret words", () => scanVersions(change, versions.value, words));
+    const inCommits = attempt("scan the commits of this run for secret words", () => scanCommits(change, state.start_head, words));
+    const scanFailed = inVersions.failed ?? inCommits.failed;
+    secret_matches = matchPlaces([...inVersions.value ?? [], ...inCommits.value ?? []]);
     if (judged.verdict === "within") {
       const blind = versions.failed ? versions : attempt("confirm that the whole change was measured (a submodule may be unreadable)",
         () => blindSpot(change, versions.value, judge));
-      const doubt = blind.failed ?? blind.value ?? scan.failed;
+      const doubt = blind.failed ?? blind.value ?? scanFailed;
       if (doubt) Object.assign(judged, { verdict: "unknown", reason: doubt });
       else if (secret_matches.length) Object.assign(judged, { verdict: "sensitive", reason: `${secret_matches.length} added line(s) with a secret word` });
-    } else if (scan.failed) {
-      warnings.push(`WARN: added lines not scanned for secret words — ${scan.failed}; security will run`);
+    } else if (scanFailed) {
+      warnings.push(`WARN: added lines not scanned for secret words — ${scanFailed}; security will run`);
     }
   }
   if (problem) Object.assign(judged, { verdict: "unknown", sensitive_files: [], reason: problem });

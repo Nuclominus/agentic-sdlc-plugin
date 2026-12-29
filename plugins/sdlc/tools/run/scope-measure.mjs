@@ -5,9 +5,13 @@ import { execFileSync } from "node:child_process";
 import { TREE_ID, snapshotTree } from "./loop.mjs";
 
 const DIFF = ["diff", "-z", "--no-abbrev", "--no-renames", "--ignore-submodules=none"];
-// Every option a user's git configuration could change is set here, and git quotes odd names onto one line.
-const PATCH = ["diff", "--patch", "--text", "--unified=0", "--inter-hunk-context=0", "--no-renames", "--no-ext-diff", "--no-textconv",
+// Every option a user's git configuration could change is set here. The raw list names the files of the patch.
+const PATCH = ["--raw", "--patch", "--text", "--unified=0", "--inter-hunk-context=0", "--no-renames", "--no-ext-diff", "--no-textconv",
   "--no-color", "--no-color-moved", "--src-prefix=a/", "--dst-prefix=b/", "--submodule=short", "--ignore-submodules=none"];
+const QUOTED = ["-c", "core.quotePath=true"];
+// Full history: git otherwise skips a merged branch whose content the merge dropped.
+const LOG = ["--no-replace-objects", ...QUOTED, "-c", "log.showRoot=true", "log", "--no-show-signature", "--format=commit %H",
+  "--full-history", "--diff-merges=first-parent", ...PATCH];
 const GITLINK = "160000";
 const isId = (v) => typeof v === "string" && TREE_ID.test(v);
 
@@ -108,20 +112,26 @@ function filteredPath(root, paths) {
   return null;
 }
 
-function pathWithNul(root, entries) {
-  const pathOf = new Map();
-  for (const { oids, path } of entries) for (const oid of oids) if (!/^0+$/.test(oid)) pathOf.set(oid, path);
-  if (!pathOf.size) return null;
-  const out = git(root, ["cat-file", "--batch"], { input: Buffer.from([...pathOf.keys()].join("\n") + "\n"), encoding: "buffer" });
+function readBlobs(root, oids) {
+  const blobs = new Map();
+  if (!oids.length) return blobs;
+  const out = git(root, ["cat-file", "--batch"], { input: Buffer.from(oids.join("\n") + "\n"), encoding: "buffer" });
   let at = 0;
-  for (const [oid, path] of pathOf) {
+  for (const oid of oids) {
     const eol = out.indexOf(10, at);
     const m = /^([0-9a-f]+) blob (\d+)$/.exec(out.toString("latin1", at, eol));
     if (!m || m[1] !== oid) throw new Error("unreadable blob");
     const end = eol + 1 + Number(m[2]);
-    if (out.subarray(eol + 1, end).includes(0)) return path;
+    blobs.set(oid, out.subarray(eol + 1, end));
     at = end + 1;
   }
+  return blobs;
+}
+
+function pathWithNul(root, entries) {
+  const pathOf = new Map();
+  for (const { oids, path } of entries) for (const oid of oids) if (!/^0+$/.test(oid)) pathOf.set(oid, path);
+  for (const [oid, content] of readBlobs(root, [...pathOf.keys()])) if (content.includes(0)) return pathOf.get(oid);
   return null;
 }
 
@@ -210,52 +220,87 @@ export function blindSpot({ repo, after }, versions, judge) {
   return null;
 }
 
-// The added lines of a patch that match, as [path, line]. Hunk counts, not prefixes, tell content from headers.
-function addedMatches(patch, paths, pattern) {
+const ESCAPES = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13 };
+function unquote(name) {
+  if (!name.startsWith('"')) return name;
+  const bytes = name.slice(1, -1).replace(/\\([0-7]{3}|.)/g, (_, e) =>
+    String.fromCharCode(e.length === 3 ? parseInt(e, 8) : ESCAPES[e] ?? e.charCodeAt(0)));
+  return Buffer.from(bytes, "latin1").toString("utf8");
+}
+
+// The added lines that match in `--raw --patch` output. Hunk counts, not prefixes, tell content from headers.
+function addedMatches(out, pattern) {
   const found = [];
-  let file = -1;
+  let pending = [];
+  let path = null;
   let line = 0;
   let removed = 0;
   let added = 0;
-  for (const text of patch.split("\n")) {
+  const expect = (ok) => { if (!ok) throw new Error("unreadable patch"); };
+  for (const row of out.split("\n")) {
     if (removed > 0 || added > 0) {
-      const mark = text[0];
+      const mark = row[0];
       if (mark === "\\") continue;
-      if (mark === "+") {
-        if (pattern.test(text.slice(1))) found.push([paths[file], line]);
+      if (mark !== "+") removed -= 1;
+      if (mark !== "-") {
+        const text = row.slice(1);
+        if (mark === "+" && pattern.test(text)) found.push({ path, line, text });
         line += 1;
         added -= 1;
-      } else if (mark === "-") {
-        removed -= 1;
-      } else {
-        line += 1;
-        added -= 1;
-        removed -= 1;
       }
-      if (removed < 0 || added < 0) throw new Error("unreadable patch");
-      continue;
-    }
-    if (text.startsWith("diff --git ")) { file += 1; continue; }
-    const hunk = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(text);
-    if (hunk) {
+      expect(removed >= 0 && added >= 0);
+    } else if (row.startsWith("commit ")) {
+      expect(!pending.length);
+    } else if (row.startsWith(":")) {
+      const m = /^:\d+ \d+ \S+ \S+ ([A-Z])\d*\t(.+)$/.exec(row);
+      expect(m);
+      const name = unquote(m[2]);
+      // A type change is written as a deletion and a creation.
+      pending.push(...(m[1] === "T" ? [name, name] : [name]));
+    } else if (row.startsWith("diff --git ")) {
+      expect(pending.length);
+      path = pending.shift();
+    } else {
+      const hunk = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(row);
+      if (!hunk) continue;
       removed = Number(hunk[1] ?? 1);
       line = Number(hunk[2]);
       added = Number(hunk[3] ?? 1);
     }
   }
-  if (removed || added || file + 1 !== paths.length) throw new Error("the patch does not match its file list");
+  expect(!removed && !added && !pending.length);
   return found;
 }
 
-/** `path:line` of every added line that matches, over all versions. Never carries the matched text. */
-export function scanAdded({ repo, before }, versions, pattern) {
-  const found = new Map();
-  for (const { revs, entries, ours } of versions) {
-    if (!entries.length) continue;
-    // Patches come in the order of the raw list; a type change is written as a deletion and a creation.
-    const paths = rawDiff(repo, revs(before)).flatMap((e) => (e.status === "T" ? [e.path, e.path] : [e.path]));
-    const patch = git(repo.root, [...PATCH, ...revs(before), ...repo.pathspec]);
-    for (const [path, line] of addedMatches(patch, paths, pattern)) if (ours({ path })) found.set(`${path}:${line}`, [path, line]);
+/** Added lines that match, over all versions. The `text` of a match is for comparison only and must never be shown. */
+export function scanVersions({ repo, before }, versions, pattern) {
+  return versions.filter((v) => v.entries.length).flatMap(({ revs, ours }) =>
+    addedMatches(git(repo.root, [...QUOTED, "diff", ...PATCH, ...revs(before), ...repo.pathspec]), pattern).filter(ours));
+}
+
+/** The same over every commit of the run, since a push publishes what a later commit removed. */
+export function scanCommits({ repo, before }, startHead, pattern) {
+  const { root, pathspec } = repo;
+  if (startHead === null && headCommit(root) === null) return [];
+  if (startHead !== null && !isId(startHead)) throw new Error("the commit at the start of the run is not recorded");
+  const range = startHead === null ? "HEAD" : `${startHead}..HEAD`;
+  const found = addedMatches(git(root, [...LOG, "--end-of-options", range, ...pathspec]), pattern);
+  if (!found.length) return found;
+
+  // Work from before the start may be committed during the run, so its lines are not this run's.
+  const paths = new Set(found.map((f) => f.path));
+  const oidOf = new Map();
+  for (const entry of list(git(root, ["ls-tree", "-r", "-z", "--end-of-options", before]))) {
+    const [, type, oid, path] = /^\d+ (\S+) ([0-9a-f]+)\t([\s\S]+)$/.exec(entry);
+    if (type === "blob" && paths.has(path)) oidOf.set(path, oid);
   }
-  return [...found].sort(([, [a, m]], [, [b, n]]) => (a < b ? -1 : a > b ? 1 : m - n)).map(([place]) => place);
+  const blobs = readBlobs(root, [...new Set(oidOf.values())]);
+  const old = new Map([...oidOf].map(([path, oid]) => [path, new Set(blobs.get(oid).toString("utf8").split("\n"))]));
+  return found.filter(({ path, text }) => !old.get(path)?.has(text));
+}
+
+/** Sorted, distinct `path:line` of the matches, without their text. */
+export function matchPlaces(matches) {
+  const places = new Map(matches.map(({ path, line }) => [`${path}:${line}`, { path, line }]));
+  return [...places].sort(([, a], [, b]) => (a.path < b.path ? -1 : a.path > b.path ? 1 : a.line - b.line)).map(([place]) => place);
 }

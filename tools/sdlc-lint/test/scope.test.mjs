@@ -694,7 +694,7 @@ scenario("a secret only in a staged or only in a committed version is found", {}
   w.git("commit", "-qm", "again", "b.txt");
   w.write("b.txt", "one\n");
   w.git("add", "b.txt");
-  secrets(w, ["b.txt:3"]);
+  secrets(w, ["b.txt:2", "b.txt:3"]);
 });
 
 scenario("secrets from before the start are ignored, also once committed", {}, (w) => {
@@ -789,4 +789,108 @@ scenario("a scan that fails makes a small change unknown and says so beside othe
 scenario("secret_matches is an empty list when nothing was measured", {}, (w) => {
   assert.deepEqual(w.check().secret_matches, []);
   assert.deepEqual(w.state().checks[0].secret_matches, []);
+});
+
+// ---------------------------------------------------------------- every commit of the run
+
+const commit = (w, message, ...paths) => { w.git("add", "-A", "--", ...paths); w.git("commit", "-qm", message); };
+
+scenario("a secret committed, then removed by a later commit, is sensitive", {}, (w) => {
+  w.start();
+  w.write("b.txt", `one\ntwo\npassword = "${VALUE}"\n`);
+  w.write("odd \"Привіт\"\n\t+++ b.kt", "1\ntoken\n");
+  commit(w, "add", ".", ":(exclude)docs");
+  w.write("b.txt", "one\ntwo\n");
+  rmSync(join(w.root, "odd \"Привіт\"\n\t+++ b.kt"));
+  commit(w, "remove", ".", ":(exclude)docs");
+  small(w);
+  const r = w.cli(["x", "--json"]);
+  const out = JSON.parse(r.stdout);
+  assert.deepEqual([out.verdict, out.run_security, out.files, out.sensitive_files], ["sensitive", true, 2, []], out.reason);
+  assert.deepEqual(out.secret_matches, ["b.txt:3", "odd \"Привіт\"\n\t+++ b.kt:2"]);
+  assert.ok(!`${r.stdout}${r.stderr}${JSON.stringify(w.state())}`.includes(VALUE));
+});
+
+scenario("a secret on a merged branch, or written by the merge itself, is sensitive", {}, (w) => {
+  w.start();
+  const main = w.git("symbolic-ref", "--short", "HEAD").trim();
+  w.git("checkout", "-qb", "side");
+  w.write("side.txt", "1\nsecret\n");
+  commit(w, "side secret", "side.txt");
+  w.git("checkout", "-q", main);
+  small(w);
+  commit(w, "main work", "a.txt");
+  w.git("merge", "-q", "-s", "ours", "-m", "drop side", "side");
+  secrets(w, ["side.txt:2"]);
+  w.git("checkout", "-qb", "other");
+  w.write("other.txt", "1\n");
+  commit(w, "other", "other.txt");
+  w.git("checkout", "-q", main);
+  w.git("merge", "-q", "--no-ff", "--no-commit", "other");
+  w.write("b.txt", "one\n2\n3\nbearer\n");
+  commit(w, "merge with an edit", "b.txt");
+  w.write("b.txt", "one\n");
+  commit(w, "undo", "b.txt");
+  secrets(w, ["b.txt:4", "side.txt:2"]);
+});
+
+scenario("work dirty before the start and an ordinary run of two commits stay within", {}, (w) => {
+  w.write("b.txt", "one\ntoken\n");
+  w.write("early.txt", "zero\npassword");
+  w.start();
+  commit(w, "earlier work", "b.txt", "early.txt");
+  small(w);
+  commit(w, "second", "a.txt");
+  secrets(w, [], "within");
+  w.write("b.txt", "one\n");
+  commit(w, "remove the old line", "b.txt");
+  secrets(w, [], "within");
+});
+
+scenario("log configuration does not hide a commit from the scan", {}, (w) => {
+  w.git("config", "log.showRoot", "false");
+  w.git("config", "log.showSignature", "true");
+  w.git("config", "log.diffMerges", "off");
+  w.git("config", "core.quotePath", "false");
+  w.git("config", "diff.submodule", "log");
+  w.start();
+  const main = w.git("symbolic-ref", "--short", "HEAD").trim();
+  w.git("checkout", "-q", "--orphan", "island");
+  w.write("ключ \"a\".txt", "secret\n");
+  w.git("add", "ключ \"a\".txt");
+  w.git("commit", "-qm", "root");
+  w.git("checkout", "-q", main);
+  small(w);
+  commit(w, "work", "a.txt");
+  w.git("merge", "-q", "-s", "ours", "--allow-unrelated-histories", "-m", "join", "island");
+  secrets(w, ["ключ \"a\".txt:1"]);
+});
+
+scenario("a commit git cannot read is unknown", {}, (w) => {
+  w.start();
+  small(w);
+  w.write("b.txt", "one\npassing content\n");
+  commit(w, "add", "a.txt", "b.txt");
+  const blob = w.git("rev-parse", "HEAD:b.txt").trim();
+  w.write("b.txt", "one\n");
+  commit(w, "remove", "b.txt");
+  secrets(w, [], "within");
+  rmSync(join(w.root, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+  unknown(w, /commits/);
+});
+
+scenario("without a commit at the start, every commit is scanned", {}, (w) => {
+  rmSync(join(w.root, ".git"), { recursive: true });
+  w.git("init", "-q");
+  w.git("config", "user.email", "t@example.com");
+  w.git("config", "user.name", "t");
+  w.git("config", "commit.gpgsign", "false");
+  w.git("add", "b.txt");
+  w.start();
+  small(w);
+  w.write("b.txt", "one\nsecret\n");
+  commit(w, "first", "a.txt", "b.txt");
+  w.write("b.txt", "one\n");
+  commit(w, "second", "b.txt");
+  secrets(w, ["b.txt:2"], "unknown");
 });
