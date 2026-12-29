@@ -1346,3 +1346,95 @@ for (const [how, change] of [["is left alone", () => {}], ["changes in the worki
     assert.match(r.reason, /git attributes changed.*\.gitattributes/);
   });
 }
+
+scenario("every unread file is named, and approving a list without one of them does not clear it", {}, (w) => {
+  const record = join(w.checkpointDir, "_scope.json");
+  w.start();
+  const files = { "keys.txt": UTF16, "logo.png": PNG, "copy.png": PNG };
+  for (const [name, content] of Object.entries(files)) w.write(name, content);
+  commit(w, "add", ...Object.keys(files));
+  for (const name of Object.keys(files)) rmSync(join(w.root, name));
+  commit(w, "remove", ...Object.keys(files));
+  const { problems, reason } = pushJson(w);
+  assert.equal(problems.length, 3);
+  for (const name of Object.keys(files)) {
+    assert.equal(problems.filter((p) => p.includes("binary") && p.endsWith(`: ${name}`)).length, 1, name);
+    assert.ok(reason.includes(name));
+  }
+  assert.equal(pushJson(w, ["--answer", "push"]).status, 0);
+  assert.equal(pushJson(w).push, "clear");
+  const state = w.state();
+  writeFileSync(record, JSON.stringify({ ...state, push: { ...state.push, approved: state.push.approved.filter((key) => !key.includes("keys.txt")) } }));
+  assert.equal(pushJson(w).push, "ask");
+});
+
+scenario("unread files with different reasons are all in one list", {}, (w) => {
+  w.git("config", "filter.pointer.clean", "git hash-object --stdin");
+  w.write(".gitattributes", "*.so filter=pointer\n");
+  commit(w, "attributes", ".gitattributes");
+  w.start();
+  w.write("core.so", "x\n");
+  w.write("logo.png", PNG);
+  commit(w, "add", "core.so", "logo.png");
+  const { problems } = pushJson(w);
+  assert.equal(problems.length, 2);
+  assert.match(problems[0], /binary content: logo\.png$/);
+  assert.match(problems[1], /git filter: core\.so$/);
+});
+
+scenario("the push check shows at most 20 unread files and entries, with totals and the record that holds all", {}, (w) => {
+  w.start();
+  const names = Array.from({ length: 23 }, (_, i) => `f${String(i).padStart(2, "0")}`);
+  for (const n of names) { w.write(`${n}.bin`, PNG); w.write(`${n}.txt`, `token ${n}\n`); }
+  commit(w, "add", ...names.flatMap((n) => [`${n}.bin`, `${n}.txt`]));
+  const hash = w.git("rev-parse", "HEAD").trim();
+  for (const n of names) { rmSync(join(w.root, `${n}.bin`)); rmSync(join(w.root, `${n}.txt`)); }
+  commit(w, "remove", ...names.flatMap((n) => [`${n}.bin`, `${n}.txt`]));
+  report(w, names.slice(0, 2).map((n) => `SECRET-HISTORY ${n}.txt:1 ${hash}: harmless`).join("\n"));
+  const r = pushJson(w);
+  assert.deepEqual([r.problems.length, r.problems_total, r.entries.length, r.open_total], [20, 23, 20, 21]);
+  assert.ok(r.entries.every((e) => e.state === "unclassified"));
+  assert.match(r.record, /docs\/plans\/x\/\.checkpoint\/_scope\.json$/);
+  assert.deepEqual([w.state().push.problems.length, w.state().push.entries.length], [23, 23]);
+  const text = w.cli(["x", "--push"]).stdout;
+  assert.match(text, /20 of 23 [^]*_scope\.json/);
+  assert.ok(!text.includes("f22.bin"));
+  assert.equal(pushJson(w, ["--answer", "push"]).status, 0);
+  assert.equal(pushJson(w).push, "clear", "the answer covers the whole recorded list");
+});
+
+scenario("a failed push check leaves no earlier question to answer, and keeps an earlier approval", {}, (w) => {
+  const blocker = join(w.checkpointDir, "_scope.json.tmp");
+  const fail = () => {
+    mkdirSync(blocker);
+    assert.equal(w.cli(["x", "--push", "--json"]).status, 2);
+    rmSync(blocker, { recursive: true });
+  };
+  w.start();
+  undone(w);
+  assert.equal(pushJson(w).push, "ask");
+  fail();
+  assert.equal(pushJson(w, ["--answer", "push"]).status, 2);
+  assert.equal(pushJson(w).push, "ask");
+  assert.equal(pushJson(w, ["--answer", "push"]).status, 0);
+  fail();
+  assert.equal(pushJson(w).push, "clear");
+});
+
+scenario("a line repeated by a merge commit is one entry, at the commit that wrote it", {}, (w) => {
+  w.start();
+  const main = w.git("rev-parse", "--abbrev-ref", "HEAD").trim();
+  w.git("checkout", "-q", "-b", "side");
+  w.write("side.txt", "token of the side\n");
+  commit(w, "side", "side.txt");
+  const hash = w.git("rev-parse", "HEAD").trim();
+  w.git("checkout", "-q", main);
+  small(w);
+  commit(w, "work", "a.txt");
+  w.git("merge", "-q", "--no-ff", "-m", "merge", "side");
+  rmSync(join(w.root, "side.txt"));
+  commit(w, "remove", "side.txt");
+  const expected = [{ at: "side.txt:1", commit: hash }];
+  assert.deepEqual(w.check().secret_history, expected);
+  assert.deepEqual(pushJson(w).entries, [{ ...expected[0], state: "unclassified" }]);
+});

@@ -2473,6 +2473,25 @@ test("the developer classifies each history entry once, and later security round
   assert.match(security, /SECRET-HISTORY[^]*do not raise or count it[^]*Classified secret history/);
 });
 
+test("prompts mention the scope record only when the recipe has a scope", () => {
+  const text = orchestratorText();
+  const prompts = text.slice(text.indexOf("### security\n"), text.indexOf("### documentation"));
+  const scoped = prompts.split("\n\n").filter((block) => block.startsWith("{IF CONTEXT.scope is not null:}\n"));
+  assert.equal(scoped.length, 2);
+  const rest = scoped.reduce((all, block) => all.replace(block, ""), prompts);
+  assert.doesNotMatch(rest, /--history|SECRET-HISTORY|secret_|sensitive_files|scope_record|git show/);
+  for (const name of ["developer", "security-analyst", "document-writer", "qa-engineer", "reviewer", "tester"]) {
+    assert.doesNotMatch(agentText(name), /--history|SECRET-HISTORY|secret_history|secret_matches|scope_record|_scope\.json/);
+  }
+});
+
+test("push anyway is offered only for a question the push check asked", () => {
+  const push = between(orchestratorText(), "**3-gate-push.", "**3-loop. Loop phase");
+  assert.match(push, /exits 0[^]*`push` is `"ask"`[^]*AskUserQuestion/);
+  assert.match(push, /the command failed[^]*Never offer to push/);
+  assert.match(push, /`problems_total`[^]*`record`/);
+});
+
 test("nothing is pushed until the push check is clear", () => {
   const text = orchestratorText();
   assert.match(between(text, "- **Plain phase**", "- **Gated phase**"), /`documentation`[^]*3-gate-push/);

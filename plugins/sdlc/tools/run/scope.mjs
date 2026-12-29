@@ -12,6 +12,7 @@ import { SECRET_WORDS } from "../resolve/skiprules.mjs";
 export const SCOPE_FILE = "_scope.json";
 export const SCOPE_ANSWERS = ["continue", "stop"];
 export const PUSH_ANSWERS = ["push", "stop"];
+const SHOWN = 20;
 const LIMIT_KEYS = ["max_files", "max_loc"];
 
 const isLimit = (v) => v === null || (Number.isInteger(v) && v >= 1);
@@ -219,13 +220,20 @@ export function secretHistory({ checkpointDir, cwd = process.cwd() }) {
     () => scanPush(now.value, { startHead: state.start_head, startTree: state.start_tree, seen }, new RegExp(SECRET_WORDS, "i")));
   if (scan.failed) return failed(scan.failed, head);
   const { matches, unread } = scan.value;
-  return { entries: classify(matchCommits(matches), dirname(checkpointDir)), problems: unread ? [unread] : [], head };
+  return { entries: classify(matchCommits(matches), dirname(checkpointDir)), problems: unread, head };
 }
 
-/** May this run be pushed? `clear`, or `ask` (headless: `stop`) while an entry or a problem is unresolved. */
+/**
+ * May this run be pushed? `clear`, or `ask` (headless: `stop`) while an entry or a problem is unresolved.
+ * The record holds every entry and problem; the result shows at most SHOWN of each, unresolved entries first.
+ */
 export function checkPush({ checkpointDir, cwd = process.cwd(), headless = false, now = Date.now() }) {
-  const { entries, problems, head } = secretHistory({ checkpointDir, cwd });
   const { known, broken, state } = readState(checkpointDir);
+  const saved = known && !broken;
+  const file = join(checkpointDir, SCOPE_FILE);
+  // Written in place, so an earlier question is gone even when saving the new one fails.
+  if (saved && state.push) writeFileSync(file, JSON.stringify({ ...state, push: { approved: state.push.approved } }));
+  const { entries, problems, head } = secretHistory({ checkpointDir, cwd });
   const open = entries.filter((e) => e.state !== "harmless");
   // An approval covers one exact entry in one state, or a problem at one HEAD; without a HEAD, nothing.
   const pending = [...open.map((e) => `${e.state} ${e.commit} ${e.at}`), ...problems.map((why) => head && `${head} ${why}`)];
@@ -234,10 +242,15 @@ export function checkPush({ checkpointDir, cwd = process.cwd(), headless = false
   const push = agreed ? "clear" : headless ? "stop" : "ask";
   const real = open.filter((e) => e.state === "real").length;
   const found = open.length ? [`${open.length} unreviewed line(s) with a secret word in the commits of this run: ${real} real, ${open.length - real} unclassified`] : [];
-  let reason = [...found, ...problems].join("; ") || "no secret word is left to resolve in the commits of this run; docs/plans, .sdlc and binary or filtered files the scope check already saw were not read";
+  const cut = problems.length > SHOWN ? [`${SHOWN} of ${problems.length} unread files shown, all of them in ${file}`] : [];
+  let reason = [...found, ...problems.slice(0, SHOWN), ...cut].join("; ") || "no secret word is left to resolve in the commits of this run; docs/plans, .sdlc and binary or filtered files the scope check already saw were not read";
   if (agreed && pending.length) reason += " — the user chose to push anyway";
-  if (known && !broken) writeState(checkpointDir, { ...state, push: { at: stamp(now), push, entries, problems, reason, pending, approved } });
-  return { push, entries, problems, reason };
+  if (saved) writeState(checkpointDir, { ...state, push: { at: stamp(now), push, entries, problems, reason, pending, approved } });
+  const shown = new Set([...open, ...entries.filter((e) => e.state === "harmless")].slice(0, SHOWN));
+  return {
+    push, entries: entries.filter((e) => shown.has(e)), open_total: open.length,
+    problems: problems.slice(0, SHOWN), problems_total: problems.length, reason, record: saved ? file : null,
+  };
 }
 
 export function answerPush({ checkpointDir, answer }) {

@@ -716,14 +716,19 @@ it takes only what security could review: not work from before the run, nor anyt
 
 Dispatch `documentation` only when the command exits 0 AND `push` is exactly `"clear"`. Otherwise:
 
-- **Interactive** → `AskUserQuestion`: give `reason` (or that the command failed) and each entry that is
-  not `harmless` as path, line and commit (at most 20, plus the total), and each `problems` entry as
-  history that could not be read; say that a push publishes all of it and that a real key must be rotated. Options, in this order: **Stop here**, **Push anyway**. Record it:
+- **The command exits 0 and `push` is `"ask"`** → `AskUserQuestion`: give each entry that is not
+  `harmless` as path, line and commit, with `open_total`, and each `problems` entry as content that
+  could not be read, with `problems_total`; when a total is above what is shown, name `record`, which
+  holds the full list. Say that a push publishes all of it and that a real key must be rotated.
+  Options, in this order: **Stop here**, **Push anyway**. Record the answer:
   `node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" scope "docs/plans/{task_slug}" --push --answer push|stop`
   (if that fails, print its error and still act on the answer). Push anyway → dispatch `documentation`.
-- **Headless**, or the user chose **Stop here** → print `⛔ Push check: {reason}. Nothing was pushed.`,
-  write no checkpoint for the phase, set `aborted_at_phase` to `documentation`, leave `cap_status` alone,
-  dispatch nothing more and go to Step 5. Headless, never ask.
+- **`push` is `"stop"`, the command failed, or the user chose Stop here** → print
+  `⛔ Push check: {reason, or the command's error}. Nothing was pushed.`, write no checkpoint for the
+  phase, set `aborted_at_phase` to `documentation`, leave `cap_status` alone, dispatch nothing more
+  and go to Step 5. Never offer to push after a failed command.
+
+Headless, never ask: the command returns `stop` in place of `ask`.
 
 Never open the listed commits yourself, and never a value in a prompt, print or report.
 
@@ -2473,8 +2478,11 @@ ITERATIONS_USED and STATUS lines are read by 3d-2 — emit them verbatim, with e
 
 ```
 Review the changes described in: docs/plans/{task_slug}/02-development.md
-Read the actual changed files via the file system. When sensitive_files or
-secret_matches is set below, start there; the review still covers the whole change.
+Read the actual changed files via the file system.
+
+{IF CONTEXT.scope is not null:}
+When sensitive_files or secret_matches is set below, start there; the review still covers the
+whole change.
 When a list's total is above the entries shown, Read scope_record: the last item of its
 `checks` array holds every entry.
 - secret_matches: each path:line is a line this run added that contains a secret word. Read
@@ -2553,6 +2561,7 @@ do NOT make unrelated changes: this pass runs after the main review loop closed,
 to what the reports prescribe — whatever review your change still gets is scoped to exactly this
 diff. Keep the diff minimal and auditable.
 
+{IF CONTEXT.scope is not null:}
 For a finding about a secret in a commit, inspect it with `git show {commit}`; for one in HEAD
 or the staged version, use `git show "HEAD:{path}"` and `git show ":{path}"`. Never rewrite history: no
 amend, rebase, reset or force-push. If it is real, add under Blockers that the user must rotate

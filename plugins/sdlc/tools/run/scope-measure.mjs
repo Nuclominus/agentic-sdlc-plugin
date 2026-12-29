@@ -10,7 +10,7 @@ const PATCH = ["--raw", "--no-abbrev", "--patch", "--text", "--unified=0", "--in
   "--no-color", "--no-color-moved", "--src-prefix=a/", "--dst-prefix=b/", "--submodule=short", "--ignore-submodules=none"];
 const QUOTED = ["-c", "core.quotePath=true"];
 // Full history: git otherwise skips a merged branch whose content the merge dropped.
-const LOG = ["--no-replace-objects", ...QUOTED, "-c", "log.showRoot=true", "log", "--no-show-signature", "--format=commit %H",
+const LOG = ["--no-replace-objects", ...QUOTED, "-c", "log.showRoot=true", "log", "--no-show-signature", "--format=commit %H %P",
   "--full-history", "--diff-merges=first-parent", ...PATCH];
 const GITLINK = "160000";
 const isId = (v) => typeof v === "string" && TREE_ID.test(v);
@@ -111,12 +111,14 @@ function submoduleProblem(root, after) {
   return null;
 }
 
-function filteredPath(root, paths) {
+function filteredPaths(root, paths) {
+  if (!paths.length) return [];
+  const found = [];
   const fields = git(root, ["check-attr", "-z", "--stdin", "filter"], { input: paths.join("\0") + "\0" }).split("\0");
   for (let i = 0; i + 2 < fields.length; i += 3) {
-    if (!["unspecified", "unset"].includes(fields[i + 2])) return fields[i];
+    if (!["unspecified", "unset"].includes(fields[i + 2])) found.push(fields[i]);
   }
-  return null;
+  return found;
 }
 
 function readBlobs(root, oids) {
@@ -135,11 +137,10 @@ function readBlobs(root, oids) {
   return blobs;
 }
 
-function pathWithNul(root, entries) {
-  const pathOf = new Map();
-  for (const { oids, path } of entries) for (const oid of oids) if (!/^0+$/.test(oid)) pathOf.set(oid, path);
-  for (const [oid, content] of readBlobs(root, [...pathOf.keys()])) if (content.includes(0)) return pathOf.get(oid);
-  return null;
+function pathsWithNul(root, entries) {
+  const oids = [...new Set(entries.flatMap((e) => e.oids))].filter((oid) => !/^0+$/.test(oid));
+  const blobs = readBlobs(root, oids);
+  return entries.filter((e) => e.oids.some((oid) => blobs.get(oid)?.includes(0))).map((e) => e.path);
 }
 
 // Work on disk that the snapshot does not hold.
@@ -170,10 +171,10 @@ function uncountable(root, entries) {
   const unmerged = entries.find((e) => e.status === "U");
   if (unmerged) return `unmerged file: ${unmerged.path}`;
   if (!entries.length) return null;
-  const filtered = filteredPath(root, entries.map((e) => e.path));
+  const [filtered] = filteredPaths(root, entries.map((e) => e.path));
   if (filtered) return `a git filter replaces the content of ${filtered}`;
-  const nul = pathWithNul(root, entries);
-  return nul && `binary content counted as text: ${nul}`;
+  const [nul] = pathsWithNul(root, entries);
+  return !nul ? null : `binary content counted as text: ${nul}`;
 }
 
 // What this run put in HEAD or the index. Work from before the start is there too, but equals the baseline.
@@ -241,6 +242,7 @@ function readPatch(out, pattern) {
   const found = [];
   const entries = [];
   let commit = null;
+  let merge = false;
   let pending = [];
   let path = null;
   let line = 0;
@@ -254,14 +256,16 @@ function readPatch(out, pattern) {
       if (mark !== "+") removed -= 1;
       if (mark !== "-") {
         const text = row.slice(1);
-        if (mark === "+" && pattern.test(text)) found.push({ path, line, text, commit });
+        if (mark === "+" && pattern.test(text)) found.push({ path, line, text, commit, merge });
         line += 1;
         added -= 1;
       }
       expect(removed >= 0 && added >= 0);
     } else if (row.startsWith("commit ")) {
       expect(!pending.length);
-      commit = row.slice("commit ".length);
+      const [, id, ...parents] = row.split(" ");
+      commit = id;
+      merge = parents.length > 1;
     } else if (row.startsWith(":")) {
       const m = /^:\d+ (\d+) \S+ (\S+) ([A-Z])\d*\t(.+)$/.exec(row);
       expect(m);
@@ -318,15 +322,20 @@ export function scanVersions({ repo, before, after }, versions, pattern) {
   return { matches, offDisk: matches.filter((m) => !onDiskNow(m)) };
 }
 
-// Content a commit of the run wrote that the word scan cannot read.
-function unreadInCommits(root, entries) {
-  const link = entries.find((e) => e.mode === GITLINK);
-  if (link) return `a commit of this run changed a submodule: ${link.path}`;
-  if (!entries.length) return null;
-  const filtered = filteredPath(root, [...new Set(entries.map((e) => e.path))]);
-  if (filtered) return `a commit of this run holds content behind a git filter: ${filtered}`;
-  const nul = pathWithNul(root, entries.map((e) => ({ path: e.path, oids: [e.oid] })));
-  return nul && `a commit of this run holds binary content: ${nul}`;
+// Every path whose content, as a commit of the run wrote it, the word scan cannot read, each with its reason.
+// `rule` is a git attributes file that changed: today's rules may not be the ones this content was written under.
+function unreadInCommits(root, entries, rule = null) {
+  const files = entries.filter((e) => e.mode !== GITLINK);
+  const filtered = new Set(filteredPaths(root, [...new Set(files.map((e) => e.path))]));
+  const nul = new Set(pathsWithNul(root, files.map((e) => ({ path: e.path, oids: [e.oid] }))));
+  const why = ({ path, mode }) => {
+    if (mode === GITLINK) return "a commit of this run changed a submodule";
+    if (rule && isAttributes(path)) return "a commit of this run changed git attributes";
+    if (rule) return `git attributes changed (${rule}), so this content cannot be checked for filters`;
+    if (filtered.has(path)) return "a commit of this run holds content behind a git filter";
+    return nul.has(path) ? "a commit of this run holds binary content" : null;
+  };
+  return [...new Set(entries.filter(why).map((e) => `${why(e)}: ${e.path}`))].sort();
 }
 
 function readCommits({ root, pathspec }, startHead, pattern) {
@@ -354,7 +363,7 @@ export function scanCommits({ repo, before, after }, startHead, pattern, reporte
   const written = entries.filter((e) => wrote(e) && old.get(e.path) !== e.oid);
   // Filters are looked up with today's attributes, which say nothing about content written under other ones.
   const attributes = entries.find((e) => isAttributes(e.path));
-  const unread = attributes ? `a commit of this run changed git attributes: ${attributes.path}` : unreadInCommits(root, written);
+  const unread = attributes ? `a commit of this run changed git attributes: ${attributes.path}` : unreadInCommits(root, written)[0] ?? null;
   const wasThere = lineLookup(root, old, found);
   const ours = found.filter((m) => !wasThere(m));
   if (!ours.length) return { ...none, unread };
@@ -371,14 +380,9 @@ export function scanCommits({ repo, before, after }, startHead, pattern, reporte
 function unreadUnreviewed(root, entries, { known, start, seen, head, disk }) {
   const reviewed = ({ path, oid }) => head.get(path) === oid && seen.get(path) === oid && start.get(path) !== oid;
   const open = entries.filter((e) => wrote(e) && known.get(e.path) !== e.oid && !reviewed(e));
-  const rule = open.find((e) => isAttributes(e.path));
-  if (rule) return `a commit of this run changed git attributes: ${rule.path}`;
-  if (!open.length) return null;
-  // Today's rules may not be the ones this content was written under.
-  const changed = entries.find((e) => isAttributes(e.path))?.path
+  const rule = entries.find((e) => isAttributes(e.path))?.path
     ?? [...head.keys(), ...disk.keys()].find((path) => isAttributes(path) && head.get(path) !== disk.get(path));
-  if (changed) return `git attributes changed, so unreviewed content cannot be checked for filters: ${changed}`;
-  return unreadInCommits(root, open);
+  return unreadInCommits(root, open, rule);
 }
 
 /**
@@ -390,7 +394,7 @@ export function scanPush({ repo, after, head }, { startHead, startTree, seen }, 
   const { root } = repo;
   if (head === null) throw new Error("HEAD does not resolve");
   const { found, entries } = readCommits(repo, startHead, pattern);
-  if (!entries.length) return { matches: [], unread: null };
+  if (!entries.length) return { matches: [], unread: [] };
   const known = startHead === null ? new Map() : treeFiles(root, startHead);
   const disk = treeFiles(root, after);
   const start = isId(startTree) ? treeFiles(root, startTree) : new Map();
@@ -413,8 +417,12 @@ export function matchPlaces(matches) {
   return [...new Set([...matches].sort(byPlace).map(({ path, line }) => `${path}:${line}`))];
 }
 
-/** The same with the commit that added each line. */
+/** One entry per path and text, at the oldest commit that added it; a merge only when no other commit did. */
 export function matchCommits(matches) {
-  const places = new Map([...matches].sort(byPlace).map(({ path, line, commit }) => [`${commit} ${path}:${line}`, { at: `${path}:${line}`, commit }]));
-  return [...places.values()];
+  const entries = new Map();
+  for (const m of matches) {
+    const key = `${m.path}\0${m.text}`;
+    if (!entries.has(key) || !m.merge || entries.get(key).merge) entries.set(key, m);
+  }
+  return [...entries.values()].sort(byPlace).map(({ path, line, commit }) => ({ at: `${path}:${line}`, commit }));
 }

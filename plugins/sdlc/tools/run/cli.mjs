@@ -107,7 +107,7 @@ if (!["finish", "seal-stale", "resume-check", "loop", "delta", "scope"].includes
         text = [...r.entries.map((e) => `${e.at} ${e.commit}: ${e.state}`), ...r.problems].join("\n") || "no entries";
       } else if (mode === "--push") {
         r = answering ? answerPush({ checkpointDir, answer }) : checkPush({ checkpointDir, cwd, headless: isHeadless() });
-        text = answering ? `push: answered ${r.answer}` : `push: ${r.push}  entries=${r.entries.length}  (${r.reason})`;
+        text = answering ? `push: answered ${r.answer}` : `push: ${r.push}  entries=${r.open_total}  (${r.reason})`;
       } else if (answering) {
         r = answerScope({ checkpointDir, answer });
         text = `scope: ${r.verdict} answered ${r.answer}`;
