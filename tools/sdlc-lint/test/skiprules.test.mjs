@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -321,13 +321,30 @@ test("the scope-gated secret scan is owed even when no skip-rule may fire", () =
   }
 });
 
-test("the scope-gated text differs from security-lite in its first sentence only", () => {
+test("the scope-gated text keeps the security-lite scan and asks for the line the gate reads", () => {
   const first = "SECURITY-LITE MODE: this run may skip the dedicated security phase.";
   assert.ok(SCOPE_GATED_INJECTION.startsWith(first));
-  assert.equal(SCOPE_GATED_INJECTION.slice(first.length), SECURITY_LITE_INJECTION.slice(SECURITY_LITE_INJECTION.indexOf(".") + 1));
+  const pattern = (text) => /'(aws[^']+)'/.exec(text)[1];
+  assert.equal(pattern(SCOPE_GATED_INJECTION), pattern(SECURITY_LITE_INJECTION), "both scans look for the same words");
+  for (const line of ["clean", "found: <N> — <path:line>, <path:line>", "not run"]) assert.ok(SCOPE_GATED_INJECTION.includes(`\n  SECRET-LEAK CHECK: ${line}\n`), line);
+  assert.match(SCOPE_GATED_INJECTION, /report\s+file at detailed_output_path/, "the gate reads the report, not the summary");
+  assert.match(SCOPE_GATED_INJECTION, /Never write a matched value/);
 });
 
 test("the core sensitive list covers payments, permissions and migrations", () => {
   assert.deepEqual(SCOPE_SENSITIVE_PATHS, ["auth", "password", "crypt", "secret", "token", "jwt", "session", "billing",
     "payment", "purchase", "subscription", "permission", "consent", "migration"]);
+});
+
+test("the scope-gated scan prints file, line and keyword, never the value, and exits 1 only when clean", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sdlc-secret-"));
+  try {
+    writeFileSync(join(dir, "a.txt"), "ok\napi_key = hunter2\n");
+    writeFileSync(join(dir, "b.txt"), "ok\n");
+    const cmd = /^ {2}(grep .*) -- </m.exec(SCOPE_GATED_INJECTION)[1];
+    const run = (file) => spawnSync("sh", ["-c", `${cmd} -- ${file}`], { cwd: dir, encoding: "utf8" });
+    assert.deepEqual([run("a.txt").status, run("a.txt").stdout], [0, "a.txt:2:api_key\n"]);
+    assert.deepEqual([run("b.txt").status, run("b.txt").stdout], [1, ""]);
+    assert.equal(run("gone.txt").status, 2);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

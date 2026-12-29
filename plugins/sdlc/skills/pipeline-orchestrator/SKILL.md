@@ -649,16 +649,25 @@ node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" scope "docs/plans/{task_slug}" --
 ```
 
 **Default: dispatch the phase.** Skip it only when the command exits 0 AND its output parses as JSON
-AND `run_security` is exactly `false`. On a non-zero exit, missing or unparseable output, or a
+AND `run_security` is exactly `false`
+AND the saved secret check is clean (item 1). On a non-zero exit, missing or unparseable output, or a
 missing field, print `WARN: scope check failed — running {phase}` and dispatch. Never skip from your own
 reading of the diff. Print each `warnings` entry verbatim, then take the first match:
 
-1. **`run_security: false`** → do NOT dispatch. Do step 3's bookkeeping above (the `skipped`
-   checkpoint and the `CONTEXT.phases[]` entry), but **MUST PRINT VERBATIM** this line instead:
-   ```
-   ⏭️ Phase {N}/{total}: {phase} → skipped (scope check — {files} files, {loc} lines, no sensitive path)
-   ```
-   Then advance to the next phase.
+1. **`run_security: false`** → read development's secret check from disk, not from memory. For every
+   `development` unit in `_run.json`, take `output_file` from its checkpoint
+   (`.checkpoint/development.json`, or `.checkpoint/development-{aspect}.json` per aspect) and run
+   `grep 'SECRET-LEAK CHECK' "<output_file>"`. Only the last line it prints counts.
+   - **Every unit's last line is exactly `SECRET-LEAK CHECK: clean`** → do NOT dispatch. Do step 3's
+     bookkeeping above (the `skipped` checkpoint and the `CONTEXT.phases[]` entry), but **MUST PRINT
+     VERBATIM** this line instead, then advance to the next phase:
+     ```
+     ⏭️ Phase {N}/{total}: {phase} → skipped (scope check — {files} files, {loc} lines, no sensitive path)
+     ```
+   - **Anything else** (`found`, `pending`, `not run`, no line, no checkpoint or `output_file`, a
+     report that cannot be read) → print `🔎 Secret check not clean — running {phase}` and dispatch per
+     3a–3e. For `found`, pass its `path:line` entries as `secret_matches` in the trailer (3b-1), never
+     a matched value.
 2. **`action: "ask"`** → `AskUserQuestion` with `files`, `loc` and `reason` (it names the limits) and
    two options: **Continue** ({phase} still runs) and **Stop the run**. Record the answer with
    `node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" scope "docs/plans/{task_slug}" --answer continue|stop`
@@ -979,6 +988,8 @@ availability_flags:
 spec_file: {CONTEXT.spec_file}
 {IF 3-gate-scope returned a non-empty sensitive_files for this phase:}
 sensitive_files: {the list, comma-separated}
+{IF 3-gate-scope item 1 read a `found` result for this phase:}
+secret_matches: {its path:line entries, comma-separated — never a matched value}
 {IF loop phase (3-loop):}
 loop_round: {round}/{max_rounds}
 {IF 3-delta returned them (review round 2+):}
@@ -1251,6 +1262,17 @@ it is this same phase's own carryover from an earlier, superseded attempt, and m
 - **Looped phase:** re-capture on EVERY dispatch of the phase — each loop round is a fresh dispatch
   with its own heal budget (see the closing note of 3e-heal), so it needs its own pre-dispatch
   snapshot.
+
+**3b-secret. Retire the last secret check.** Only when a phase with `gate: {scope: true}` is still
+ahead; otherwise skip this step. The last `SECRET-LEAK CHECK` line in a development report is the one
+that counts, so before new code is written, append to each report below that already exists:
+```bash
+printf '\nSECRET-LEAK CHECK: pending\n' >> "<development report>"
+```
+- Before every `development` pass, first or repeated, and every heal attempt of it: the report of the
+  unit being dispatched. That dispatch then writes its own new line.
+- Before `remediation`, or a heal attempt of any other phase: every development report. Nothing
+  checks that code again, so `pending` stands and 3-gate-scope runs the phase.
 
 **3c. Spawn the agent** via the `Agent` tool with `subagent_type` and the short tier resolved in 3b-3:
 
@@ -1614,7 +1636,7 @@ vacuous pass.
      what the agent-side pre-existing-breakage report in step 5 needs to stay meaningful attempt
      over attempt.
 
-5. **The heal re-dispatch.** Spawn the SAME agent this phase used (3a lookup) — for an aspect-aware
+5. **The heal re-dispatch.** Run 3b-secret first. Spawn the SAME agent this phase used (3a lookup) — for an aspect-aware
    phase, the **canonical-last** aspect's agent (the last aspect in `database → backend → frontend →
    testing` this phase actually dispatched), never canonical-first: that unit's checkpoint is the
    only one still unwritten at this point, so recording the heal result there is what keeps "3d-3
@@ -2330,7 +2352,8 @@ Follow project conventions found in CLAUDE.md and the active stack profile.
 
 Write a detailed implementation summary to: docs/plans/{task_slug}/02-development.md
 This file should include: list of files changed for each fix id, key design decisions,
-and any blockers encountered.
+and any blockers encountered. When a SECURITY-LITE MODE block is part of this prompt, end the
+file and the summary with the SECRET-LEAK CHECK line it specifies, also when nothing was found.
 
 RETURN ONLY a COMPACT summary (≤3K tokens):
 - Files created (list)
@@ -2430,8 +2453,9 @@ ITERATIONS_USED and STATUS lines are read by 3d-2 — emit them verbatim, with e
 
 ```
 Review the changes described in: docs/plans/{task_slug}/02-development.md
-Read the actual changed files via the file system. When sensitive_files is set below, start with
-those files; the review still covers the whole change.
+Read the actual changed files via the file system. When sensitive_files or
+secret_matches is set below, start there; the review still covers the whole change. For a
+secret_matches place, report file and line only, never the value.
 
 Security-guidance plugin active this session: {CONTEXT.security_guidance_available ?? false}
 
@@ -2570,7 +2594,7 @@ You **never**:
 - Read or write project source files directly. Delegate to agents.
 - Run more than the post-pipeline checks via Bash. Delegate to agents.
 - Skip phases except per Step 0c skip-rules, a closed gate, or a scope check that returned
-  `run_security: false` (3-gate).
+  `run_security: false` with a clean secret check (3-gate-scope).
 - Continue past a failed phase validation without user input.
 - Decide a loop from an agent's verdict words, or compute a round, a threshold or a stall
   yourself. 3-judge's command decides every judged round.

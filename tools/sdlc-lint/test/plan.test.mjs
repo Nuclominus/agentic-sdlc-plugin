@@ -2421,3 +2421,31 @@ test("agents read the spec their dispatch names", () => {
   assert.match(writer, /Read only the files that exist/);
   assert.match(writer, /no security report[^]{0,120}did not run/i, "a skipped review is never reported as a clean one");
 });
+
+test("a within verdict skips security only when the saved secret check is clean", () => {
+  const text = orchestratorText();
+  const scope = between(text, "**3-gate-scope.", "**Under `plan.policy.security.mode: loop`**");
+  const item = between(scope, "1. **`run_security: false`**", "2. **`action: \"ask\"`**");
+  assert.match(scope, /`run_security` is exactly `false`\s+AND the saved secret check is clean \(item 1\)/);
+  assert.match(item, /`output_file`/);
+  assert.match(item, /`\.checkpoint\/development\.json`/);
+  assert.match(item, /`\.checkpoint\/development-\{aspect\}\.json`/);
+  assert.match(item, /grep 'SECRET-LEAK CHECK' "<output_file>"/);
+  assert.match(item, /last\s+line/);
+  assert.match(item, /not from memory/);
+  assert.match(item, /exactly\s+`SECRET-LEAK CHECK: clean`[^]*do NOT dispatch/);
+  for (const other of ["found", "pending", "not run", "no line", "no checkpoint", "cannot be read"]) assert.ok(item.includes(other), other);
+  assert.match(item, /never\s+a matched value/);
+  assert.match(between(text, "=== PER-CALL CONTEXT ===\n\ntask_slug", "handoff_write_workaround"), /^secret_matches: /m);
+  assert.match(between(text, "### security\n", "### remediation"), /secret_matches[^]*never\s+the value/);
+});
+
+test("code newer than the last secret check retires it, on disk", () => {
+  const text = orchestratorText();
+  const retire = between(text, "**3b-secret.", "**3c. Spawn the agent**");
+  assert.match(retire, /Only when a phase with `gate: \{scope: true\}` is still\s+ahead/);
+  for (const re of [/`development` pass/, /`remediation`/, /heal attempt/, /already exists/, /last `SECRET-LEAK CHECK` line[^]*counts/]) assert.match(retire, re);
+  assert.ok(retire.includes("printf '\\nSECRET-LEAK CHECK: pending\\n' >> "));
+  assert.match(between(text, "5. **The heal re-dispatch.**", "heal_attempt:"), /3b-secret/);
+  assert.match(between(text, "### development_direct", "### review"), /SECRET-LEAK CHECK[^]*also when\s+nothing was found/);
+});
