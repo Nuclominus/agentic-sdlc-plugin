@@ -529,3 +529,114 @@ scenario("these conditions never outrank oversize or sensitive", {}, (w) => {
   w.write("a.txt", "x\n".repeat(300));
   assert.equal(w.check().verdict, "oversize");
 });
+
+// ---------------------------------------------------------------- committed and staged content
+
+const lines = (n) => "x\n".repeat(n);
+
+scenario("a large version committed, then shrunk on disk, is unknown", {}, (w) => {
+  w.start();
+  w.write("b.txt", lines(300));
+  w.git("commit", "-qm", "big", "b.txt");
+  w.write("b.txt", "one\ntwo\n");
+  unknown(w, /committed.*lines, limit 200/);
+});
+
+scenario("a large version staged, then shrunk on disk, is unknown", {}, (w) => {
+  w.start();
+  w.write("b.txt", lines(300));
+  w.git("add", "b.txt");
+  w.write("b.txt", "one\ntwo\n");
+  unknown(w, /staged.*lines, limit 200/);
+});
+
+scenario("binary content committed under a measured path is unknown", {}, (w) => {
+  w.start();
+  w.write("b.txt", Buffer.from([1, 0, 2, 10]));
+  w.git("commit", "-qm", "binary", "b.txt");
+  w.write("b.txt", "one\ntwo\n");
+  unknown(w, /committed.*binary.*b\.txt/);
+});
+
+scenario("files committed, then reverted on disk, add up with the files changed on disk", {}, (w) => {
+  w.start();
+  for (let i = 0; i < 4; i++) w.write(`src/C${i}.kt`, "x\n");
+  w.git("add", "src");
+  w.git("commit", "-qm", "four");
+  rmSync(join(w.root, "src"), { recursive: true });
+  small(w);
+  within(w);
+  w.write("b.txt", "one\ntwo\n");
+  unknown(w, /committed.*6 files, limit 5/);
+});
+
+scenario("a small commit followed by small edits to the same file stays within", {}, (w) => {
+  w.start();
+  small(w);
+  w.git("commit", "-qm", "small", "a.txt");
+  w.write("a.txt", "one\ntwo\nthree\n");
+  within(w);
+  w.git("add", "a.txt");
+  w.write("a.txt", "one\ntwo\nthree\nfour\n");
+  within(w);
+});
+
+scenario("large work from before the start stays out, uncommitted, half staged or committed unchanged", {}, (w) => {
+  w.write("b.txt", lines(300));
+  w.git("add", "b.txt");
+  w.write("b.txt", lines(310));
+  w.write("auth/Token.kt", lines(300));
+  w.start();
+  small(w);
+  within(w);
+  w.git("add", "b.txt", "auth/Token.kt");
+  w.git("commit", "-qm", "earlier work");
+  within(w);
+});
+
+scenario("without any commit, sensitive work staged and deleted from disk is unknown", {}, (w) => {
+  rmSync(join(w.root, ".git"), { recursive: true });
+  rmSync(join(w.root, "auth"), { recursive: true });
+  w.git("init", "-q");
+  w.git("add", "b.txt");
+  w.start();
+  small(w);
+  w.write("auth/Token.kt", "class Token\n");
+  w.git("add", "auth/Token.kt");
+  rmSync(join(w.root, "auth"), { recursive: true });
+  unknown(w, /staged.*auth\/Token\.kt/);
+});
+
+scenario("a submodule that has submodules of its own is unknown", {}, (w) => {
+  withSubmodule(w);
+  w.write("lib/.gitmodules", "");
+  inSub(w, "add", ".gitmodules");
+  inSub(w, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "inner");
+  w.git("commit", "-qam", "bump");
+  w.start();
+  small(w);
+  unknown(w, /submodules of its own.*lib/);
+});
+
+scenario("a project in a subdirectory leaves out its own run files, and no other docs/plans", {}, (w) => {
+  const cwd = join(w.root, "apps", "[one]");
+  const checkpointDir = join(cwd, "docs", "plans", "x", ".checkpoint");
+  mkdirSync(checkpointDir, { recursive: true });
+  writeFileSync(join(checkpointDir, "_run.json"), readFileSync(join(w.checkpointDir, "_run.json")));
+  startScope({ checkpointDir, cwd });
+  for (let i = 0; i < 8; i++) writeFileSync(join(cwd, "docs", "plans", "x", `0${i}.md`), lines(100));
+  small(w);
+  const check = () => checkScope({ checkpointDir, cwd });
+  const own = check();
+  assert.deepEqual([own.verdict, own.files], ["within", 1], own.reason);
+  w.write("apps/two/docs/plans/auth.md", "x\n");
+  const other = check();
+  assert.deepEqual([other.verdict, other.sensitive_files], ["sensitive", ["apps/two/docs/plans/auth.md"]]);
+});
+
+scenario("a HEAD that no longer resolves is unknown", {}, (w) => {
+  w.start();
+  small(w);
+  w.git("symbolic-ref", "HEAD", "refs/heads/gone");
+  unknown(w, /HEAD/);
+});
