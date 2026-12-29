@@ -339,7 +339,9 @@ export function scanCommits({ repo, before, after }, startHead, pattern, reporte
   // Work from before the start may be committed during the run, so its content is not this run's.
   const old = treeFiles(root, before);
   const written = entries.filter((e) => !/^0+$/.test(e.oid) && old.get(e.path) !== e.oid);
-  const unread = unreadInCommits(root, written);
+  // Filters are looked up with today's attributes, which say nothing about content written under other ones.
+  const attributes = entries.find((e) => /(^|\/)\.gitattributes$/i.test(e.path));
+  const unread = attributes ? `a commit of this run changed git attributes: ${attributes.path}` : unreadInCommits(root, written);
   const wasThere = lineLookup(root, old, found);
   const ours = found.filter((m) => !wasThere(m));
   if (!ours.length) return { ...none, unread };

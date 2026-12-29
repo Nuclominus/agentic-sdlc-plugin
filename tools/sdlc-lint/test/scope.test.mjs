@@ -1113,3 +1113,29 @@ scenario("--history lists the entries and their classification without recording
   assert.match(w.cli(["x", "--push"]).stdout, /^push: ask  entries=1  \(.+\)\n$/);
   for (const args of [["--history", "--push"], ["--history", "--answer", "push"], ["--start", "--push"]]) assert.equal(w.cli(["x", ...args]).status, 2, args.join(" "));
 });
+
+scenario("a filter rule and a filtered file added and removed by commits of the run are unknown", {}, (w) => {
+  w.git("config", "filter.pointer.clean", "git hash-object --stdin");
+  w.start();
+  small(w);
+  w.write("lib/.gitattributes", "*.so filter=pointer\n");
+  w.write("lib/core.so", "x\n");
+  commit(w, "add", "lib", "a.txt");
+  rmSync(join(w.root, "lib"), { recursive: true });
+  commit(w, "remove", "lib");
+  unknown(w, /attributes.*lib\/\.gitattributes/);
+});
+
+scenario("attributes changed or deleted by a commit are unknown, attributes left alone are not", {}, (w) => {
+  w.write(".gitattributes", "*.md text\n");
+  commit(w, "attributes", ".gitattributes");
+  w.start();
+  small(w);
+  commit(w, "work", "a.txt");
+  within(w);
+  rmSync(join(w.root, ".gitattributes"));
+  commit(w, "drop", ".gitattributes");
+  w.write(".gitattributes", "*.md text\n");
+  commit(w, "restore", ".gitattributes");
+  unknown(w, /attributes.*\.gitattributes/);
+});
