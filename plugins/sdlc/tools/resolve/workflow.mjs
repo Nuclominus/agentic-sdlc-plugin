@@ -60,7 +60,7 @@ export function validateWorkflow(doc) {
   if (!isPlainObject(doc)) return ["workflow must be a mapping"];
 
   for (const key of Object.keys(doc)) {
-    if (!["name", "description", "match", "phases", "caps"].includes(key)) bad(`unknown property '${key}'`);
+    if (!["name", "description", "match", "phases", "caps", "scope"].includes(key)) bad(`unknown property '${key}'`);
   }
   if (typeof doc.name !== "string") bad("missing or non-string 'name'");
   else if (!NAME_RE.test(doc.name) || doc.name.length < 2 || doc.name.length > 40) bad(`'name' must be kebab-case, 2–40 chars (got '${doc.name}')`);
@@ -87,6 +87,17 @@ export function validateWorkflow(doc) {
     }
   }
 
+  if (doc.scope !== undefined) {
+    if (!isPlainObject(doc.scope)) bad("'scope' must be a mapping");
+    else {
+      if (Object.keys(doc.scope).length < 1) bad("'scope' must set at least one limit");
+      for (const [k, v] of Object.entries(doc.scope)) {
+        if (k !== "max_files" && k !== "max_loc") bad(`unknown property 'scope.${k}'`);
+        else if (!isInt(v) || v < 1) bad(`scope.${k} must be an integer >= 1`);
+      }
+    }
+  }
+
   if (!Array.isArray(doc.phases) || doc.phases.length < 1) { bad("'phases' must be a non-empty array"); return errors; }
   doc.phases.forEach((p, i) => validatePhase(p, i, bad));
   return errors;
@@ -104,13 +115,16 @@ function validatePhase(p, i, bad) {
     return;
   }
 
-  for (const k of Object.keys(p)) if (!["name", "when", "gate", "loop", "heal"].includes(k)) bad(`unknown property '${at}.${k}'`);
+  for (const k of Object.keys(p)) if (!["name", "when", "plan", "gate", "loop", "heal"].includes(k)) bad(`unknown property '${at}.${k}'`);
   if (typeof p.name !== "string" || !p.name.length) bad(`${at}.name is required`);
   if (p.when !== undefined && typeof p.when !== "string") bad(`${at}.when must be a string`);
+  if (p.plan !== undefined && typeof p.plan !== "boolean") bad(`${at}.plan must be a boolean`);
 
   if (p.gate !== undefined) {
     if (!isPlainObject(p.gate)) bad(`${at}.gate must be a mapping`);
-    else {
+    else if ("scope" in p.gate) {
+      if (p.gate.scope !== true || Object.keys(p.gate).length !== 1) bad(`${at}.gate with 'scope' must be exactly {scope: true}`);
+    } else {
       for (const k of Object.keys(p.gate)) if (!["after", "min_severity"].includes(k)) bad(`unknown property '${at}.gate.${k}'`);
       if (!Array.isArray(p.gate.after) || p.gate.after.length < 1) bad(`${at}.gate.after must list at least one phase`);
       else p.gate.after.forEach((a, j) => { if (typeof a !== "string" || !a.length) bad(`${at}.gate.after[${j}] must be a non-empty string`); });

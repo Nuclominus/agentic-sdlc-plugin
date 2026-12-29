@@ -1,0 +1,16 @@
+name: quick-fix
+description: One small fix with a known cause — development through documentation, security only when the diff calls for it.
+scope: { max_files: 5, max_loc: 200 }
+caps:
+  # Measured basis (see analysis.yaml for the full method):
+  # per-phase p90 development $5.41 + review $0.95 + qa $1.48 + documentation $0.21, plus the gated
+  # phases at half weight: security $0.20 and remediation $2.71. Base = $10.96; * 1.2 = $13.15,
+  # rounded up to $13.25.
+  max_total_cost_usd: 13.25
+phases:
+  - { name: development, plan: false, heal: { max_attempts: 2 } }
+  - { name: review, loop: { return_to: development, max_rounds: 2 } }
+  - { name: qa, heal: { max_attempts: 2 } }
+  - { name: security, gate: { scope: true } }
+  - { name: remediation, gate: { after: [security], min_severity: high }, heal: { max_attempts: 2 } }
+  - documentation

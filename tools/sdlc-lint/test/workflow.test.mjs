@@ -64,6 +64,12 @@ const MALFORMED = {
   "negative cap": { name: "x-y", phases: ["a"], caps: { max_total_cost_usd: -1 } },
   "unknown match key": { name: "x-y", phases: ["a"], match: { vibes: true } },
   "match wrong type": { name: "x-y", phases: ["a"], match: { loc_touched_max: "many" } },
+  "scope unknown key": { name: "x-y", phases: ["a"], scope: { max_lines: 5 } },
+  "scope zero": { name: "x-y", phases: ["a"], scope: { max_files: 0 } },
+  "scope empty": { name: "x-y", phases: ["a"], scope: {} },
+  "plan not boolean": { name: "x-y", phases: [{ name: "a", plan: "no" }] },
+  "scope gate false": { name: "x-y", phases: [{ name: "a", gate: { scope: false } }] },
+  "gate mixing scope and after": { name: "x-y", phases: [{ name: "a", gate: { scope: true, after: ["b"], min_severity: "high" } }] },
 };
 
 for (const [label, doc] of Object.entries(MALFORMED)) {
@@ -72,6 +78,23 @@ for (const [label, doc] of Object.entries(MALFORMED)) {
     assert.equal(ajvValidate(doc), false, "and ajv must agree it is invalid");
   });
 }
+
+// ---------------------------------------------------------------- shipped recipes
+
+function discover(name) {
+  return { doc: parseYaml(readFileSync(join(REPO, "plugins", "sdlc", "workflows", `${name}.yaml`), "utf8")) };
+}
+
+test("quick-fix: phases, limits, no match block", () => {
+  const { doc } = discover("quick-fix");
+  assert.deepEqual(phaseNames(normalizePhases(doc.phases)),
+    ["development", "review", "qa", "security", "remediation", "documentation"]);
+  assert.deepEqual(doc.scope, { max_files: 5, max_loc: 200 });
+  assert.equal(doc.caps.max_total_cost_usd, 13.25);
+  assert.equal(doc.match, undefined);
+  assert.equal(doc.phases[0].plan, false);
+  assert.deepEqual(doc.phases[3].gate, { scope: true });
+});
 
 // ---------------------------------------------------------------- resolution
 

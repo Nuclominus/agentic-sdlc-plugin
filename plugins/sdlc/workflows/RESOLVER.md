@@ -76,7 +76,7 @@ The plugin glob covers core (`sdlc/workflows/`) and every plugin that ships a `w
 ```
 
 - Workflow names should be unique across the marketplace. Core recipe names
-  (`default`, `bugfix`, `hotfix`, `refactor`, `docs-only`, `analysis`, `testing`, `debug`) are reserved
+  (`default`, `bugfix`, `hotfix`, `refactor`, `docs-only`, `analysis`, `testing`, `debug`, `quick-fix`, `fix-batch`) are reserved
   — a plugin must not reuse them. A **project** MAY reuse any name to deliberately shadow a plugin recipe.
 
 Project-local recipes are validated against the same `schemas/workflow.schema.json` (Step 2 below,
@@ -304,10 +304,26 @@ present, types match, and no unknown properties exist). If validation fails → 
    File: {file_path}
 ```
 
+### Recipe fields
+
+| Field | Where | Meaning |
+| --- | --- | --- |
+| `name`, `phases` | top level | required |
+| `description`, `match`, `caps.max_total_cost_usd` | top level | optional |
+| `scope: {max_files?, max_loc?}` | top level | size limits on the change (integers ≥ 1, at least one), tests included; judged by a scope gate. `sdlc.local.yaml` may override them under `scope_limits.<recipe>` |
+| `when` | phase | conditional expression |
+| `plan: false` | phase | one pass with no plan-approval pause; absent, development keeps its two passes |
+| `gate: {after, min_severity}` | phase | dispatched only when an earlier phase reported a finding at or above the severity |
+| `gate: {scope: true}` | phase | judged on this run's diff: skipped when it is within `scope` and touches no sensitive path; `sensitive` or `unknown` dispatches it; `oversize` is decided by the policy's `on_cap` |
+| `loop: {return_to, max_rounds}` | phase | bounded iterate-back |
+| `heal: {max_attempts}` | phase | self-healing of mechanical build failures |
+
+A `gate` takes exactly one of its two shapes.
+
 Extract `phases` array. Normalize each element, **preserving its shape**:
 
 - String element `"foo"` → `{name: "foo"}`
-- Object element `{name: "foo", when?, loop?}` → keep as-is (the optional `loop: {return_to, max_rounds}` is carried through to execution)
+- Object element `{name: "foo", when?, plan?, gate?, loop?, heal?}` → keep as-is (the optional `loop: {return_to, max_rounds}` is carried through to execution)
 - Parallel group `{parallel: ["a", "b", ...]}` → keep as-is (one ordered slot whose members run concurrently)
 
 ## Step 3: Acyclic validation (Iteration 0)
