@@ -2,7 +2,7 @@
 
 # Skill set `android-skills` — per-role matrix
 
-Source: https://github.com/android/skills · catalog `1.0.16406183` · triaged 2026-09-28
+Source: https://github.com/android/skills · triaged 2026-09-28
 
 **M** mandatory · **R** recommended · — not assigned. A role only ever receives skills from the
 categories listed for it below; `sdlc-lint skill-sets` rejects anything else. Gated rows are

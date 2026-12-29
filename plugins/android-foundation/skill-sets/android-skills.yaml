@@ -22,7 +22,6 @@
 set: android-skills
 source:
   homepage: https://github.com/android/skills
-  catalog_version: "1.0.16406183"
   synced_at: "2026-09-28"
 
 categories:

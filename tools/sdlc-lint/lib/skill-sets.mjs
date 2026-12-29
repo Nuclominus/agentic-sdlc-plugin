@@ -148,7 +148,7 @@ export function renderSkillSetTable(doc, coreRoles, src) {
     "",
     `# Skill set \`${doc.set}\` — per-role matrix`,
     "",
-    `Source: ${doc.source.homepage} · catalog \`${doc.source.catalog_version}\` · triaged ${doc.source.synced_at}`,
+    `Source: ${doc.source.homepage} · triaged ${doc.source.synced_at}`,
     "",
     "**M** mandatory · **R** recommended · — not assigned. A role only ever receives skills from the",
     "categories listed for it below; `sdlc-lint skill-sets` rejects anything else. Gated rows are",

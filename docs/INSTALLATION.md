@@ -76,6 +76,14 @@ Which role receives which skill is defined in
 [`skill-sets/android-skills.yaml`](../plugins/android-foundation/skill-sets/android-skills.yaml). If a
 skill is missing, the pipeline still runs and that skill's guidance becomes best-effort.
 
+No version of the catalog is pinned: the commands above install the latest one. To move an existing
+install to the latest, run:
+
+```bash
+android update
+android skills update --all
+```
+
 The preflight resolves these **by plugin name, not by marketplace**, so any install counts. If you
 want superpowers at obra's HEAD rather than the official marketplace's pinned commit, use its own
 marketplace instead — note the name is `superpowers-dev`:
@@ -91,8 +99,8 @@ marketplace instead — note the name is `superpowers-dev`:
 /sdlc:doctor
 # → Stack profiles: vanilla(0), android(300)
 # → superpowers: ✅ available (superpowers@claude-plugins-official)
-# → Skill catalogs: android-skills 1.0.16406183 [policy=warn] — ✅ available
-#     tool android: 1.0.16406183 — needed by android-cli
+# → Skill catalogs: android-skills <installed version> [policy=warn] — ✅ available
+#     tool android: <installed version> — needed by android-cli
 #   (missing skills are listed with the roles they cost, and the `android skills …` command to fix them)
 
 /sdlc:list-stacks
