@@ -2462,6 +2462,35 @@ test("security reports every secret left in an undone commit, and nobody rewrite
   assert.match(fix, /never\s+write\s+the\s+value/i);
 });
 
+test("the developer classifies each history entry once, and later security rounds do not raise it again", () => {
+  const text = orchestratorText();
+  const fix = between(text, "### remediation\n", "### documentation");
+  assert.ok(fix.includes('tools/run/cli.mjs" scope "docs/plans/{task_slug}" --history'));
+  assert.ok(fix.includes("SECRET-HISTORY {path:line} {commit}: harmless"));
+  assert.ok(fix.includes("SECRET-HISTORY {path:line} {commit}: real"));
+  assert.match(fix, /keep the SECRET-HISTORY lines/i);
+  const security = between(text, "### security\n", "### remediation");
+  assert.match(security, /SECRET-HISTORY[^]*do not raise or count it[^]*Classified secret history/);
+});
+
+test("nothing is pushed until the push check is clear", () => {
+  const text = orchestratorText();
+  assert.match(between(text, "- **Plain phase**", "- **Gated phase**"), /`documentation`[^]*3-gate-push/);
+  const push = between(text, "**3-gate-push.", "**3-loop. Loop phase");
+  assert.match(push, /`CONTEXT\.scope` is not null/);
+  assert.ok(push.includes('scope "docs/plans/{task_slug}" --push --json'));
+  assert.ok(push.includes('scope "docs/plans/{task_slug}" --push --answer push|stop'));
+  assert.match(push, /only when[^]*exits 0[^]*`push` is exactly `"clear"`/);
+  assert.match(push, /every commit up to now/);
+  assert.match(push, /record as `push` in `\.checkpoint\/_scope\.json`/);
+  assert.ok(push.indexOf("**Stop here**") > 0 && push.indexOf("**Stop here**") < push.indexOf("**Push anyway**"));
+  assert.match(push, /rotated/);
+  assert.match(push, /Headless[^]*never ask/);
+  assert.match(push, /`aborted_at_phase`/);
+  assert.match(push, /no checkpoint/);
+  assert.match(push, /never\s+a value/i);
+});
+
 test("development_direct commits its own edits in every dispatch, by path", () => {
   const prompt = between(orchestratorText(), "### development_direct", "### review");
   assert.match(prompt, /every dispatch[^]*first pass, loop round[^]*heal attempt/);

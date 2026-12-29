@@ -9,4 +9,4 @@ export {
   parseCountLine, parseCounts, blockingCount, isStall, capAction, decide,
   recordRound, recordAnswer, prepareDelta, readLoops, snapshotTree,
 } from "../../../plugins/sdlc/tools/run/loop.mjs";
-export { startScope, judgeScope, checkScope, answerScope } from "../../../plugins/sdlc/tools/run/scope.mjs";
+export { startScope, judgeScope, checkScope, answerScope, secretHistory, checkPush, answerPush } from "../../../plugins/sdlc/tools/run/scope.mjs";

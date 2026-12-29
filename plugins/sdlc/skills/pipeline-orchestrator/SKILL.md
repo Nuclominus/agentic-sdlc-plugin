@@ -565,7 +565,7 @@ and baseline. When `CONTEXT.scope` is null, skip both.
 A resolved phase entry is one of three shapes. All are generic; the active profile still supplies the agent for each named phase via `agents_per_phase`. The orchestrator never hardcodes which phases exist.
 
 - **Plain phase** — a string or `{name, when}`. Executed per 3a–3e below (including 3b-0 and
-  3e-heal when the phase carries a `heal:` block).
+  3e-heal when the phase carries a `heal:` block). `documentation` pushes: run 3-gate-push first.
 - **Gated phase** — `{name, gate: {after, min_severity}}`. Executed per 3-gate: a plain phase whose
   dispatch is conditional on severity counts reported by earlier phases. With `gate: {scope: true}`
   the condition is the run's real diff instead (3-gate-scope).
@@ -701,6 +701,31 @@ Under `gate` (the default) none of this applies and steps 1–4 above stand unch
 Because a closed gate writes a `status: "skipped"` checkpoint, resume treats a gated phase exactly
 like any other plain phase (`status ∈ {completed, skipped}` ⇒ done) — no change to
 `tools/sdlc-lint/lib/resume.mjs` is required, and none should be made.
+
+**3-gate-push. Before `documentation` — may this run be pushed?** Only when `CONTEXT.scope` is not null;
+otherwise skip this step. Also after a resume. A push publishes every commit of the run, also lines a
+later commit removed. Run, from the same directory as `--start`:
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" scope "docs/plans/{task_slug}" --push --json
+```
+
+It scans every commit up to now, reads the developer's `SECRET-HISTORY` lines from the remediation
+reports, and saves its own record as `push` in `.checkpoint/_scope.json`. It does not rely on the
+earlier scope check, so that one cannot be stale here. Print each `warnings` entry verbatim.
+
+Dispatch `documentation` only when the command exits 0 AND `push` is exactly `"clear"`. Otherwise:
+
+- **Interactive** → `AskUserQuestion`: give `reason` (or that the command failed) and each entry that is
+  not `harmless` as path, line and commit (at most 20, plus the total); say that a push publishes them
+  and that a real key must be rotated. Options, in this order: **Stop here**, **Push anyway**. Record it:
+  `node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" scope "docs/plans/{task_slug}" --push --answer push|stop`
+  (if that fails, print its error and still act on the answer). Push anyway → dispatch `documentation`.
+- **Headless**, or the user chose **Stop here** → print `⛔ Push check: {reason}. Nothing was pushed.`,
+  write no checkpoint for the phase, set `aborted_at_phase` to `documentation`, leave `cap_status` alone,
+  dispatch nothing more and go to Step 5. Headless, never ask.
+
+Never open the listed commits yourself, and never a value in a prompt, print or report.
 
 **3-loop. Loop phase (review / iterate) execution.**
 
@@ -2459,6 +2484,10 @@ When a list's total is above the entries shown, Read scope_record: the last item
   naming path and line.
 - secret_history: this run committed these lines and later removed them. Raise one High finding
   for EVERY secret_history entry, naming its path, line and commit. Do not search the file for it.
+  Exception: when a remediation report in docs/plans/{task_slug}/ has a line
+  `SECRET-HISTORY {path:line} {commit}: harmless` or `: real` for the entry, do not raise or count it.
+  List it under "Classified secret history" in your report. Treat a secret_off_disk entry the same
+  way when such a line names its path:line.
 In each finding from the last two lists, write: the developer inspects the named commit (for
 secret_off_disk, HEAD and the staged version); a real secret that was pushed must be rotated;
 removing it from the branch history is the user's decision, and agents never rewrite history.
@@ -2526,9 +2555,16 @@ diff. Keep the diff minimal and auditable.
 
 For a finding about a secret in a commit, inspect it with `git show {commit}`; for one in HEAD
 or the staged version, use `git show "HEAD:{path}"` and `git show ":{path}"`. Never rewrite history: no
-amend, rebase, reset or force-push. Report whether it is a real secret, with path, line and
-commit, and never write the value. If it is real, add under Blockers that the user must rotate
+amend, rebase, reset or force-push. If it is real, add under Blockers that the user must rotate
 it if it was pushed, and decide whether to remove it from the branch history.
+After your last commit, run:
+  node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" scope "docs/plans/{task_slug}" --history
+Inspect each entry it prints as `unclassified` with `git show {commit}`, and write one line for it
+in your report, exactly one of these, path, line and commit copied from the output:
+SECRET-HISTORY {path:line} {commit}: harmless
+SECRET-HISTORY {path:line} {commit}: real
+Use `harmless` only when you read the line and it holds no credential. Never write the value. When
+the report already exists, keep the SECRET-HISTORY lines it has.
 
 If a prescribed remediation is wrong or infeasible, do NOT silently substitute your
 own design — implement what you safely can, and report the disagreement as a blocker.

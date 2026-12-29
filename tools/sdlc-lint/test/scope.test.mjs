@@ -979,3 +979,137 @@ scenario("a submodule moved and moved back by commits is unknown", {}, (w) => {
   w.git("commit", "-qm", "back", "lib");
   unknown(w, /submodule.*lib/);
 });
+
+// ---------------------------------------------------------------- before the push
+
+const pushJson = (w, args = [], env = {}) => {
+  const r = w.cli(["x", "--push", "--json", ...args], { env });
+  assert.ok(r.stdout, r.stderr);
+  assert.ok(!`${r.stdout}${r.stderr}`.includes(VALUE));
+  return { status: r.status, ...JSON.parse(r.stdout) };
+};
+const undone = (w, name = "b.txt") => {
+  const before = existsSync(join(w.root, name)) ? readFileSync(join(w.root, name), "utf8") : "";
+  w.write(name, `${before}password = "${VALUE}"\n`);
+  commit(w, "add", name);
+  const hash = w.git("rev-parse", "HEAD").trim();
+  w.write(name, `${before}clean\n`);
+  commit(w, "undo", name);
+  return hash;
+};
+const report = (w, text, name = "05-remediation.md") => w.write(`docs/plans/x/${name}`, `# Remediation\n\n${text}\n`);
+
+scenario("a push is clear without secrets in the history, and unclassified ones ask or stop", {}, (w) => {
+  w.start();
+  small(w);
+  commit(w, "work", "a.txt");
+  assert.deepEqual([pushJson(w).push, pushJson(w).entries], ["clear", []]);
+  const hash = undone(w);
+  const r = pushJson(w);
+  assert.deepEqual([r.status, r.push, r.entries], [0, "ask", [{ at: "b.txt:2", commit: hash, state: "unclassified" }]]);
+  assert.deepEqual(w.state().push.entries, r.entries);
+  assert.equal(pushJson(w, [], { SDLC_NONINTERACTIVE: "1" }).push, "stop");
+});
+
+scenario("only an exact harmless line for every entry clears the push", {}, (w) => {
+  w.start();
+  const one = undone(w);
+  const two = undone(w, "with space.kt");
+  const first = `SECRET-HISTORY b.txt:2 ${one}: harmless`;
+  const second = (state) => `- \`SECRET-HISTORY with space.kt:1 ${two.slice(0, 10)}: ${state}\``;
+  const states = () => pushJson(w).entries.map((e) => e.state);
+  for (const [text, expected] of [
+    [first, ["harmless", "unclassified"]],
+    [`${first}\n${second("real")}`, ["harmless", "real"]],
+    [`${first}\n${second("harmless, I think")}`, ["harmless", "unclassified"]],
+    [`${first}\n${second("harmless")}\n${second("real")}`, ["harmless", "real"]],
+    [`SECRET-HISTORY b.txt:22 ${one}: harmless\nSECRET-HISTORY b.txt:2 ${two}: harmless`, ["unclassified", "unclassified"]],
+  ]) {
+    report(w, text);
+    assert.deepEqual(states(), expected, text);
+    assert.equal(pushJson(w).push, "ask", text);
+  }
+  report(w, first);
+  report(w, second("harmless"), "05-remediation-2.md");
+  assert.deepEqual([pushJson(w).push, states()], ["clear", ["harmless", "harmless"]]);
+  rmSync(join(w.root, "docs/plans/x/05-remediation.md"));
+  mkdirSync(join(w.root, "docs/plans/x/05-remediation.md"));
+  assert.equal(pushJson(w).push, "ask", "a report that cannot be read clears nothing");
+});
+
+scenario("pushing anyway is remembered for the same entries only", {}, (w) => {
+  w.start();
+  assert.equal(pushJson(w, ["--answer", "push"]).status, 2, "nothing was asked yet");
+  const hash = undone(w);
+  assert.equal(pushJson(w).push, "ask");
+  assert.equal(pushJson(w, ["--answer", "continue"]).status, 2);
+  assert.equal(pushJson(w, ["--answer", "stop"]).status, 0);
+  assert.equal(pushJson(w).push, "ask", "stopping is not an approval");
+  assert.equal(pushJson(w, ["--answer", "push"]).status, 0);
+  for (const env of [{}, { SDLC_NONINTERACTIVE: "1" }]) assert.equal(pushJson(w, [], env).push, "clear");
+  w.start();
+  w.check();
+  assert.equal(pushJson(w).push, "clear", "a later check keeps the answer");
+  report(w, `SECRET-HISTORY b.txt:2 ${hash}: real`);
+  assert.equal(pushJson(w).push, "ask", "it was approved before anyone knew it is real");
+  assert.equal(pushJson(w, ["--answer", "push"]).status, 0);
+  undone(w, "new.kt");
+  assert.equal(pushJson(w).push, "ask", "a new entry asks again");
+  w.manifest("run-2");
+  assert.equal(pushJson(w).push, "ask");
+});
+
+scenario("a secret still in HEAD but gone from disk is part of the push question", {}, (w) => {
+  w.start();
+  w.write("b.txt", `one\npassword = "${VALUE}"\n`);
+  commit(w, "key", "b.txt");
+  assert.equal(pushJson(w).push, "clear", "it is on disk, where security reviews it");
+  w.write("b.txt", "one\nclean\n");
+  assert.deepEqual(pushJson(w).entries.map((e) => e.at), ["b.txt:2"]);
+});
+
+scenario("a push check that cannot read the history or its record is not clear", {}, (w) => {
+  w.start();
+  small(w);
+  w.write("b.txt", "one\npassing content\n");
+  commit(w, "add", "a.txt", "b.txt");
+  const blob = w.git("rev-parse", "HEAD:b.txt").trim();
+  w.write("b.txt", "one\n");
+  commit(w, "remove", "b.txt");
+  assert.equal(pushJson(w).push, "clear");
+  const record = join(w.checkpointDir, "_scope.json");
+  const saved = readFileSync(record);
+  rmSync(join(w.root, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+  assert.equal(pushJson(w).push, "ask");
+  assert.equal(pushJson(w, ["--answer", "push"]).status, 0);
+  assert.equal(pushJson(w).push, "clear");
+  writeFileSync(record, "{");
+  for (let i = 0; i < 2; i++) assert.equal(pushJson(w).push, "ask");
+  rmSync(record);
+  for (let i = 0; i < 2; i++) assert.equal(pushJson(w).push, "ask");
+  writeFileSync(record, saved);
+  rmSync(join(w.checkpointDir, "_run.json"));
+  assert.equal(pushJson(w).push, "ask");
+});
+
+scenario("a run whose baseline was never taken is told so, and its push is not held", {}, (w) => {
+  writeFileSync(join(w.checkpointDir, "development.json"), JSON.stringify({ phase: "development", status: "completed" }));
+  w.start();
+  undone(w);
+  const r = pushJson(w);
+  assert.deepEqual([r.push, r.entries], ["clear", []]);
+  assert.match(r.warnings.join(), /^WARN: .*not checked/);
+});
+
+scenario("--history lists the entries and their classification without recording anything", {}, (w) => {
+  w.start();
+  const hash = undone(w);
+  const before = w.state();
+  const r = w.cli(["x", "--history", "--json"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).entries, [{ at: "b.txt:2", commit: hash, state: "unclassified" }]);
+  assert.equal(w.cli(["x", "--history"]).stdout, `b.txt:2 ${hash}: unclassified\n`);
+  assert.deepEqual(w.state(), before);
+  assert.match(w.cli(["x", "--push"]).stdout, /^push: ask  entries=1  \(.+\)\n$/);
+  for (const args of [["--history", "--push"], ["--history", "--answer", "push"], ["--start", "--push"]]) assert.equal(w.cli(["x", ...args]).status, 2, args.join(" "));
+});

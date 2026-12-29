@@ -12,7 +12,7 @@ import { finishRun } from "./finish.mjs";
 import { sealStale } from "./seal.mjs";
 import { resumePreflight } from "./reentry.mjs";
 import { recordRound, recordAnswer, prepareDelta } from "./loop.mjs";
-import { startScope, checkScope, answerScope } from "./scope.mjs";
+import { startScope, checkScope, answerScope, secretHistory, checkPush, answerPush } from "./scope.mjs";
 
 const args = process.argv.slice(2);
 const cmd = args[0];
@@ -31,6 +31,7 @@ function usage() {
   console.error("       loop <slug-or-dir> --phase <name> --answer <choice> [--pass <label>] [--note <text>] [--json]");
   console.error("       delta <slug-or-dir> --phase <name> --report <path> [--pass <label> | --from <phase>] [--json]");
   console.error("       scope <slug-or-dir> [--start | --answer continue|stop] [--json]");
+  console.error("       scope <slug-or-dir> --history | --push [--answer push|stop] [--json]");
   return 2;
 }
 function isHeadless() {
@@ -84,27 +85,38 @@ if (!["finish", "seal-stale", "resume-check", "loop", "delta", "scope"].includes
   }
 } else if (cmd === "scope") {
   const target = args[1] && !args[1].startsWith("--") ? args[1] : null;
-  const start = args.includes("--start");
   const answering = args.includes("--answer");
   const answer = opt("--answer");
-  const stray = args.slice(2).some((a, i) => !["--start", "--answer", "--json"].includes(a) && args[i + 1] !== "--answer");
-  if (!target || stray || (start && answering) || (answering && answer == null)) {
+  const modes = ["--start", "--push", "--history"].filter((flag) => args.includes(flag));
+  const mode = modes[0] ?? null;
+  const stray = args.slice(2).some((a, i) => !["--start", "--push", "--history", "--answer", "--json"].includes(a) && args[i + 1] !== "--answer");
+  if (!target || stray || modes.length > 1 || (answering && (answer == null || (mode && mode !== "--push")))) {
     code = usage();
   } else {
     const checkpointDir = join(runDirOf(target), ".checkpoint");
+    const cwd = root;
+    const count = (n) => (n ? `  secrets=${n}` : "");
     try {
-      const r = start ? startScope({ checkpointDir, cwd: root })
-        : answering ? answerScope({ checkpointDir, answer })
-          : checkScope({ checkpointDir, cwd: root, headless: isHeadless() });
-      if (jsonOut) console.log(JSON.stringify({ command: cmd, ok: true, ...r }));
-      else if (start) console.log(`scope: baseline ${r.start_tree ?? "—"}`);
-      else if (answering) console.log(`scope: ${r.verdict} answered ${r.answer}`);
-      else {
-        const secrets = r.secret_matches.length + r.secret_history.length;
-        console.log(`scope: ${r.verdict}  files=${r.files ?? "?"} loc=${r.loc ?? "?"}  security=${r.run_security ? "run" : "skip"}` +
-          (secrets ? `  secrets=${secrets}` : "") +
-          (r.action ? `  action=${r.action}` : "") + `  (${r.reason})`);
+      let r;
+      let text;
+      if (mode === "--start") {
+        r = startScope({ checkpointDir, cwd });
+        text = `scope: baseline ${r.start_tree ?? "—"}`;
+      } else if (mode === "--history") {
+        r = secretHistory({ checkpointDir, cwd });
+        text = r.problem ?? (r.entries.map((e) => `${e.at} ${e.commit}: ${e.state}`).join("\n") || "no entries");
+      } else if (mode === "--push") {
+        r = answering ? answerPush({ checkpointDir, answer }) : checkPush({ checkpointDir, cwd, headless: isHeadless() });
+        text = answering ? `push: answered ${r.answer}` : `push: ${r.push}  entries=${r.entries.length}  (${r.reason})`;
+      } else if (answering) {
+        r = answerScope({ checkpointDir, answer });
+        text = `scope: ${r.verdict} answered ${r.answer}`;
+      } else {
+        r = checkScope({ checkpointDir, cwd, headless: isHeadless() });
+        text = `scope: ${r.verdict}  files=${r.files ?? "?"} loc=${r.loc ?? "?"}  security=${r.run_security ? "run" : "skip"}` +
+          count(r.secret_matches.length + r.secret_history.length) + (r.action ? `  action=${r.action}` : "") + `  (${r.reason})`;
       }
+      console.log(jsonOut ? JSON.stringify({ command: cmd, ok: true, ...r }) : text);
       for (const w of r.warnings ?? []) console.error(w);
     } catch (e) {
       if (jsonOut) console.log(JSON.stringify({ command: cmd, ok: false, error: e.message }));

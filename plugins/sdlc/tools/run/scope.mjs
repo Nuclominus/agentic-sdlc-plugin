@@ -1,7 +1,7 @@
 // A small-fix run promises a small, non-sensitive change; this measures the change it really made.
 // Only `within` lets a run skip security, so everything unread or unmeasured must come out `unknown`.
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { capAction, readRunPolicyValues, runIdentity } from "./loop.mjs";
 import { loadCheckpoints } from "./reentry.mjs";
 import { blindSpot, matchCommits, matchPlaces, measureChange, readVersions, scanCommits, scanVersions, takeBaseline } from "./scope-measure.mjs";
@@ -9,6 +9,7 @@ import { SECRET_WORDS } from "../resolve/skiprules.mjs";
 
 export const SCOPE_FILE = "_scope.json";
 export const SCOPE_ANSWERS = ["continue", "stop"];
+export const PUSH_ANSWERS = ["push", "stop"];
 const LIMIT_KEYS = ["max_files", "max_loc"];
 
 const isLimit = (v) => v === null || (Number.isInteger(v) && v >= 1);
@@ -65,18 +66,24 @@ function readRunScope(checkpointDir) {
   return { limits: scope, sensitive: scope.sensitive_paths, problem: problem && `.checkpoint/_run.json ${problem}` };
 }
 
-// `known` is true when this run already has a state file, or has one that cannot be read.
+// `known` is true when this run already has a state file, or has one that cannot be read (`broken`).
 function readState(checkpointDir) {
   const run = runIdentity(checkpointDir);
   const none = { run, start_tree: null, start_head: null, checks: [] };
   let text;
   try { text = readFileSync(join(checkpointDir, SCOPE_FILE), "utf8"); }
-  catch (e) { return { known: e.code !== "ENOENT", state: none }; }
+  catch (e) { return { known: e.code !== "ENOENT", broken: e.code !== "ENOENT", state: none }; }
   try {
     const doc = JSON.parse(text);
     if ((doc.run ?? null) !== run) return { known: false, state: none };
-    return { known: true, state: { run, start_tree: doc.start_tree ?? null, start_head: doc.start_head ?? null, checks: Array.isArray(doc.checks) ? doc.checks : [] } };
-  } catch { return { known: true, state: none }; }
+    return {
+      known: true,
+      state: {
+        run, start_tree: doc.start_tree ?? null, start_head: doc.start_head ?? null,
+        checks: Array.isArray(doc.checks) ? doc.checks : [], ...(doc.push ? { push: doc.push } : {}),
+      },
+    };
+  } catch { return { known: true, broken: true, state: none }; }
 }
 
 function writeState(checkpointDir, state) {
@@ -108,6 +115,8 @@ export function startScope({ checkpointDir, cwd = process.cwd() }) {
   writeState(checkpointDir, { ...state, start_tree, start_head });
   return { start_tree, warnings };
 }
+
+const stamp = (now) => new Date(now).toISOString().replace(/\.\d{3}Z$/, "Z");
 
 // git's own error text is dropped: a scan error must not carry file content.
 function attempt(what, fn) {
@@ -153,7 +162,7 @@ export function checkScope({ checkpointDir, cwd = process.cwd(), headless = fals
   const { verdict, loc, sensitive_files, reason } = judged;
   const action = verdict === "oversize" ? capAction(readRunPolicyValues(checkpointDir).values.global.on_cap, headless) : null;
   const result = { verdict, action, files: judged.files, loc, sensitive_files, ...secrets };
-  const at = new Date(now).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const at = stamp(now);
   if (state.run !== null) writeState(checkpointDir, { ...state, checks: [...state.checks, { at, ...result }] });
   return { ...result, run_security: verdict !== "within", reason, warnings };
 }
@@ -167,4 +176,69 @@ export function answerScope({ checkpointDir, answer }) {
   const answered = { ...last, answer };
   writeState(checkpointDir, { ...state, checks: [...state.checks.slice(0, -1), answered] });
   return answered;
+}
+
+// `real` wins over `harmless`, and anything but an exact line classifies nothing.
+function classify(entries, runDir) {
+  const lines = [];
+  let names = [];
+  try { names = readdirSync(runDir).filter((name) => /remediation.*\.md$/.test(name)); } catch { /* no reports */ }
+  for (const name of names) {
+    try { lines.push(...readFileSync(join(runDir, name), "utf8").split("\n")); } catch { /* an unreadable report classifies nothing */ }
+  }
+  const verdicts = lines.map((line) => /^[\s>*`-]*SECRET-HISTORY (.+) ([0-9a-f]{7,64}): (harmless|real)[\s`*.]*$/.exec(line)).filter(Boolean);
+  return entries.map(({ at, commit }) => {
+    const said = verdicts.filter((v) => v[1] === at && commit.startsWith(v[2])).map((v) => v[3]);
+    return { at, commit, state: said.includes("real") ? "real" : said[0] ?? "unclassified" };
+  });
+}
+
+/**
+ * Lines with a secret word that this run's commits hold and the disk does not, so no review of the files sees them.
+ * Always read from git, so commits made after the scope check count too.
+ */
+export function secretHistory({ checkpointDir, cwd = process.cwd() }) {
+  const { known, broken, state } = readState(checkpointDir);
+  if (!known || broken) return { entries: [], problem: "the scope record of this run is missing or unreadable", warnings: [] };
+  if (state.start_tree === null) {
+    return { entries: [], problem: null, warnings: ["WARN: commit history not checked for secret words — no scope baseline was taken for this run"] };
+  }
+  const { files, why, change } = measureChange(state.start_tree, cwd);
+  if (!files) return { entries: [], problem: why, warnings: [] };
+  const scan = attempt("scan the commits of this run for secret words",
+    () => scanCommits(change, state.start_head, new RegExp(SECRET_WORDS, "i"), []));
+  if (scan.failed) return { entries: [], problem: scan.failed, warnings: [] };
+  const { history, offDisk, unread } = scan.value;
+  return {
+    entries: classify(matchCommits([...history, ...offDisk]), dirname(checkpointDir)),
+    problem: null,
+    warnings: unread ? [`WARN: part of the commit history was not checked for secret words — ${unread}`] : [],
+  };
+}
+
+/** May this run be pushed? `clear`, or `ask` (headless: `stop`) while an entry is not classified harmless. */
+export function checkPush({ checkpointDir, cwd = process.cwd(), headless = false, now = Date.now() }) {
+  const { entries, problem, warnings } = secretHistory({ checkpointDir, cwd });
+  const { known, broken, state } = readState(checkpointDir);
+  const open = entries.filter((e) => e.state !== "harmless");
+  // The state is part of the key: approving an unclassified entry does not approve one found to be real.
+  const pending = problem ? [problem] : open.map((e) => `${e.state} ${e.commit} ${e.at}`);
+  const approved = Array.isArray(state.push?.approved) ? state.push.approved : [];
+  const agreed = pending.every((key) => approved.includes(key));
+  const push = agreed ? "clear" : headless ? "stop" : "ask";
+  const real = open.filter((e) => e.state === "real").length;
+  let reason = "no unresolved secret word in the commits of this run";
+  if (problem) reason = problem;
+  else if (open.length) reason = `${open.length} line(s) with a secret word are in the commits of this run but not on disk: ${real} real, ${open.length - real} unclassified`;
+  if (agreed && pending.length) reason += " — the user chose to push anyway";
+  if (known && !broken) writeState(checkpointDir, { ...state, push: { at: stamp(now), push, entries, reason, pending, approved } });
+  return { push, entries, reason, warnings };
+}
+
+export function answerPush({ checkpointDir, answer }) {
+  if (!PUSH_ANSWERS.includes(answer)) throw new Error(`answer '${answer}' is not one of ${PUSH_ANSWERS.join(" | ")}`);
+  const { state } = readState(checkpointDir);
+  if (state.push?.push !== "ask") throw new Error("the last push check of this run asked nothing — nothing to answer");
+  writeState(checkpointDir, { ...state, push: { ...state.push, answer, approved: answer === "push" ? state.push.pending : [] } });
+  return { answer, entries: state.push.entries };
 }
