@@ -22,14 +22,15 @@ import {
   mergeProfiles, applyLocalOverrides, parseFrameworkOverrides, parseModelOverrides, renderOverridesPrint, renderModelPrint, renderStackPrint,
   mergeRoleExpertise, renderRoleExpertiseBlock, renderSkillsBlock,
 } from "./profile.mjs";
-import { discoverRecipes, resolveWorkflowName, locateRecipe, validateWorkflow, normalizePhases, validateAcyclic, buildResolvedPhases, renderWorkflowPrint, availableNames } from "./workflow.mjs";
+import { discoverRecipes, resolveWorkflowName, locateRecipe, validateWorkflow, normalizePhases, validateAcyclic, buildResolvedPhases, renderWorkflowPrint, availableNames, phaseNames, readRunWorkflow } from "./workflow.mjs";
 import { resolveCostCap, renderCapOverridePrint, renderCapMultiplierPrint, expandRows, estimate, renderDryRun, renderHeadlessDryRun } from "./caps.mjs";
 import { discoverPolicies, resolvePolicyName, readRunPolicy, locatePolicy, validatePolicy, checkPolicyName, checkRequiredPhases, mergePolicy, applyPolicyToPhases, renderPolicyPrint, DEFAULT_POLICY } from "./policy.mjs";
 import { loadCheckpoints, doneUnitIds } from "../run/reentry.mjs";
 import { parseYaml } from "./yaml.mjs";
 import { scanLegacyLocation } from "../migrate/migrate.mjs";
 import { slugify, briefOf, SLUG_RE } from "./slug.mjs";
-import { readBrief, briefArgs } from "./brief.mjs";
+import { readBrief, briefArgs, readRunTriage } from "./brief.mjs";
+import { selectByTriage } from "./triage.mjs";
 import { detectWorktreeGuard, renderWorktreeGuardPrint, cmp } from "./guard.mjs";
 import { loadDocsRepoConfig } from "../land/config.mjs";
 import { projectContext, runGit, isDirIgnored } from "../land/git.mjs";
@@ -778,16 +779,56 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
   const signals = computeDiffSignals(cwd, { baseRef: opt(args, "--base-ref") });
   if (signals.degraded) warn(`WARN: skip-rule signals unavailable (${signals.reason ?? "git"}) — no rule will fire`);
 
+  // ---- Step 1c-policy (ADR-0045)
+  const policies = discoverPolicies({ projectRoot: cwd, installs, enabled });
+  const activePolicy = local?.active_policy;
+  if (activePolicy !== undefined && activePolicy !== null && typeof activePolicy !== "string") {
+    warn(`WARN: ${PROJECT_DIR}/sdlc.local.yaml: active_policy must be a policy name — ignored, using --policy or '${DEFAULT_POLICY}'`);
+  }
+  const resumeSlug = resolveResume({ cwd, args }).slug;
+  const savedPolicy = resumeSlug ? readRunPolicy(join(cwd, "docs", "plans", resumeSlug, ".checkpoint")) : null;
+  // The run's identity is the machine's, not the model's: loop rounds are scoped to it (ADR-0045).
+  const runId = flag(args, "--dry-run") ? null : (resumeSlug && readRunId(join(cwd, "docs", "plans", resumeSlug, ".checkpoint"))) || randomUUID();
+  const policyName = resolvePolicyName({ args, activePolicy: typeof activePolicy === "string" ? activePolicy : null, savedPolicy });
+  if (policyName.halt) return { plan: null, prints, warnings, halt: policyName.halt };
+  const locatedPolicy = locatePolicy(policyName.name, policies, { resumed: policyName.tier === "resume" });
+  if (!locatedPolicy.policy) return { plan: null, prints, warnings, halt: locatedPolicy.halt };
+  if (locatedPolicy.policy.error) {
+    return { plan: null, prints, warnings, halt: `❌ Policy '${policyName.name}' could not be parsed.\n   ${locatedPolicy.policy.error}\n   File: ${locatedPolicy.policy.file}` };
+  }
+  const policyDoc = locatedPolicy.policy.doc;
+  const policyErrors = validatePolicy(policyDoc);
+  if (policyErrors.length) {
+    return { plan: null, prints, warnings, halt: `❌ Policy '${policyName.name}' failed schema validation.\n   Errors: ${policyErrors.join("; ")}\n   File: ${locatedPolicy.policy.file}` };
+  }
+  const nameHalt = checkPolicyName(locatedPolicy.policy);
+  if (nameHalt) return { plan: null, prints, warnings, halt: nameHalt };
+
   // ---- Step 1c: workflow
   const recipes = discoverRecipes({ projectRoot: cwd, installs, enabled });
+  let triage = brief.triage ?? null;
+  let resumedWorkflow = null;
+  if (resumeSlug) {
+    const runDir = join(cwd, "docs", "plans", resumeSlug);
+    const saved = readRunTriage(runDir);
+    if (saved.warning) warn(`WARN: --resume: ${saved.warning}`);
+    triage = saved.triage;
+    if (triage) resumedWorkflow = readRunWorkflow(join(runDir, ".checkpoint"));
+  }
+  const triaged = selectByTriage({
+    triage, recipes, requiredPhases: policyDoc.requires_phases ?? [], policyName: policyName.name, profileDefault: effective.profile_default_workflow,
+  });
   const resolvedName = resolveWorkflowName({
     args,
     activeWorkflow: local?.active_workflow ?? null,
     recipes,
     signals: signals.degraded ? null : signals,
     profileDefault: effective.profile_default_workflow,
+    triaged,
+    resumedWorkflow,
   });
   warnAll(resolvedName.warnings ?? []);
+  if (resolvedName.halt) return { plan: null, prints, warnings, halt: resolvedName.halt };
   if (resolvedName.print) prints.push(resolvedName.print);
 
   const located = locateRecipe(resolvedName.name, recipes);
@@ -844,30 +885,6 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
     }
   }
 
-  // ---- Step 1c-policy (ADR-0045)
-  const policies = discoverPolicies({ projectRoot: cwd, installs, enabled });
-  const activePolicy = local?.active_policy;
-  if (activePolicy !== undefined && activePolicy !== null && typeof activePolicy !== "string") {
-    warn(`WARN: ${PROJECT_DIR}/sdlc.local.yaml: active_policy must be a policy name — ignored, using --policy or '${DEFAULT_POLICY}'`);
-  }
-  const resumeSlug = resolveResume({ cwd, args }).slug;
-  const savedPolicy = resumeSlug ? readRunPolicy(join(cwd, "docs", "plans", resumeSlug, ".checkpoint")) : null;
-  // The run's identity is the machine's, not the model's: loop rounds are scoped to it (ADR-0045).
-  const runId = flag(args, "--dry-run") ? null : (resumeSlug && readRunId(join(cwd, "docs", "plans", resumeSlug, ".checkpoint"))) || randomUUID();
-  const policyName = resolvePolicyName({ args, activePolicy: typeof activePolicy === "string" ? activePolicy : null, savedPolicy });
-  if (policyName.halt) return { plan: null, prints, warnings, halt: policyName.halt };
-  const locatedPolicy = locatePolicy(policyName.name, policies, { resumed: policyName.tier === "resume" });
-  if (!locatedPolicy.policy) return { plan: null, prints, warnings, halt: locatedPolicy.halt };
-  if (locatedPolicy.policy.error) {
-    return { plan: null, prints, warnings, halt: `❌ Policy '${policyName.name}' could not be parsed.\n   ${locatedPolicy.policy.error}\n   File: ${locatedPolicy.policy.file}` };
-  }
-  const policyDoc = locatedPolicy.policy.doc;
-  const policyErrors = validatePolicy(policyDoc);
-  if (policyErrors.length) {
-    return { plan: null, prints, warnings, halt: `❌ Policy '${policyName.name}' failed schema validation.\n   Errors: ${policyErrors.join("; ")}\n   File: ${locatedPolicy.policy.file}` };
-  }
-  const nameHalt = checkPolicyName(locatedPolicy.policy);
-  if (nameHalt) return { plan: null, prints, warnings, halt: nameHalt };
   const skippedPhases = new Map([
     ...(effective.skip_phases ?? []).map((p) => [p, "skip_phases"]),
     ...skip.applied.map((a) => [a.phase_skipped, `skip rule '${a.rule}'`]),
@@ -942,6 +959,13 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
       available: availableNames(recipes),
       shadowed: located.shadowed,
       resolved_phases: resolvedPhases,
+      spec_file: phaseNames(resolvedPhases).includes("business_analysis") ? "01-business-analysis.md" : "_brief.md",
+    },
+    triage: triaged && {
+      values: triage,
+      row: triaged.halt ? 2 : triaged.row,
+      recipe: triaged.name ?? null,
+      overridden: resolvedName.name !== triaged.name,
     },
     policy: policyBlock,
     profile: {

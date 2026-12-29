@@ -1,3 +1,5 @@
+import { locateRecipe, normalizePhases, phaseNames, validateWorkflow } from "./workflow.mjs";
+
 const VALUES = {
   kind: ["fix", "other"],
   surface: ["one-area", "several"],
@@ -7,6 +9,8 @@ const VALUES = {
 };
 const KEYS = ["kind", "surface", "risk", "proof", "fixes"];
 const ID_RE = /^F-[1-9]\d*$/;
+const MAX_FIXES = 5;
+const QUICK_FIX = "quick-fix";
 
 const isMap = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const oneOf = (field, key) => `\`${field}\` must be one of ${VALUES[key].join(", ")}`;
@@ -38,4 +42,40 @@ export function parseTriage(raw) {
     fixes.push({ id, title, cause });
   }
   return { triage: { kind: "fix", surface: raw.surface, risk: raw.risk, proof: raw.proof, fixes }, error: null };
+}
+
+function describeTriage({ surface, risk, fixes }) {
+  const many = fixes.length > 1;
+  const known = fixes.every((f) => f.cause === "known");
+  return [
+    `${fixes.length} ${many ? "fixes" : "fix"}`,
+    known ? `${many ? "causes" : "cause"} known` : "cause unproven",
+    surface === "several" ? "several areas" : "one area",
+    ...(risk === "sensitive" ? ["sensitive"] : []),
+  ].join(", ");
+}
+
+function phasesMissing(name, recipes, required) {
+  const doc = locateRecipe(name, recipes).recipe?.doc;
+  // A missing or broken recipe is reported by the resolver's own halt, not hidden behind a fallback.
+  if (!doc || validateWorkflow(doc).length) return [];
+  const present = new Set(phaseNames(normalizePhases(doc.phases)));
+  return required.filter((p) => !present.has(p));
+}
+
+export function selectByTriage({ triage, recipes = [], requiredPhases = [], policyName = null, profileDefault = null } = {}) {
+  if (triage?.kind !== "fix") return null;
+  const { surface, risk, fixes } = triage;
+  if (fixes.length > MAX_FIXES) {
+    return { halt: `❌ --brief: ${fixes.length} fixes in one brief — the limit is ${MAX_FIXES}. Split it into several briefs, or pass --workflow=NAME.` };
+  }
+  const full = profileDefault || "default";
+  const pick = (name, row, why = "") => ({
+    name, row, print: `🧭 Triage: ${describeTriage(triage)} → '${name}'${why}. Override with --workflow=NAME.`,
+  });
+  if (risk === "sensitive" || surface === "several") return pick(full, 3);
+  if (fixes.length > 1 || fixes[0].cause !== "known") return pick(full, 5);
+  const missing = phasesMissing(QUICK_FIX, recipes, requiredPhases);
+  if (missing.length) return pick(full, 4, ` (policy '${policyName}' requires ${missing.join(", ")}, which '${QUICK_FIX}' does not run)`);
+  return pick(QUICK_FIX, 4);
 }

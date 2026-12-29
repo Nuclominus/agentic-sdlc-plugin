@@ -15,7 +15,7 @@ import Ajv from "ajv/dist/2020.js";
 import {
   discoverRecipes, validateWorkflow, normalizePhases, phaseNames, validateAcyclic,
   evaluateMatch, autoSelect, resolveWorkflowName, locateRecipe, buildResolvedPhases,
-  availableNames, matchNamedRecipe,
+  availableNames, matchNamedRecipe, readRunWorkflow,
 } from "../../../plugins/sdlc/tools/resolve/workflow.mjs";
 import { parseYaml } from "../../../plugins/sdlc/tools/resolve/yaml.mjs";
 import { iterFiles } from "../../../plugins/sdlc/tools/resolve/fsglob.mjs";
@@ -564,4 +564,62 @@ test("review of #246: on the SHIPPED recipes, an unknown size never drops securi
       }
     }
   }
+});
+
+// ---------------------------------------------------------------- the triage and resume tiers
+
+const TRIAGED = { name: "quick-fix", row: 4, print: "🧭 Triage: …" };
+const TRIAGE_HALT = { halt: "❌ --brief: 6 fixes" };
+
+test("triage beats active_workflow and a matching recipe", () => {
+  const recipes = [{ name: "debug", doc: { name: "debug", match: { arguments_pattern: "." }, phases: ["a"] } }];
+  const r = resolveWorkflowName({ args: "crash", triaged: TRIAGED, activeWorkflow: "android-feature", recipes, signals: SIGNALS, profileDefault: "p" });
+  assert.equal(r.name, "quick-fix");
+  assert.equal(r.tier, "triage");
+  assert.equal(r.print, TRIAGED.print);
+  assert.equal(r.autoselected, true);
+});
+
+test("--workflow and a recipe named in prose beat triage, its halt and a resumed recipe", () => {
+  for (const triaged of [TRIAGED, TRIAGE_HALT]) {
+    const flag = resolveWorkflowName({ args: "x --workflow=hotfix", triaged, resumedWorkflow: "debug", recipes: NAMED });
+    assert.deepEqual([flag.name, flag.tier, flag.halt], ["hotfix", "--workflow", undefined]);
+    const prose = resolveWorkflowName({ args: "use the docs-only workflow", triaged, resumedWorkflow: "debug", recipes: NAMED });
+    assert.deepEqual([prose.name, prose.tier, prose.halt], ["docs-only", "named_in_prose", undefined]);
+  }
+});
+
+test("a resumed recipe beats triage, its halt and active_workflow", () => {
+  for (const triaged of [TRIAGED, TRIAGE_HALT]) {
+    const r = resolveWorkflowName({ triaged, resumedWorkflow: "debug", activeWorkflow: "android-feature" });
+    assert.deepEqual([r.name, r.tier, r.halt, r.print], ["debug", "resume", undefined, null]);
+  }
+});
+
+test("--no-auto-workflow ignores triage and its halt, but not the recipe a run was started with", () => {
+  for (const triaged of [TRIAGED, TRIAGE_HALT]) {
+    const r = resolveWorkflowName({ args: "x --no-auto-workflow", triaged, profileDefault: "p" });
+    assert.deepEqual([r.name, r.tier, r.halt], ["p", "profile_default", undefined]);
+  }
+  assert.equal(resolveWorkflowName({ args: "--no-auto-workflow", triaged: TRIAGED, resumedWorkflow: "debug" }).tier, "resume");
+});
+
+test("a triage halt is returned once the triage tier is reached", () => {
+  const r = resolveWorkflowName({ args: "x", triaged: TRIAGE_HALT, activeWorkflow: "android-feature", profileDefault: "p" });
+  assert.equal(r.halt, TRIAGE_HALT.halt);
+  assert.equal(r.name, undefined);
+});
+
+test("readRunWorkflow reads _run.json.workflow and tolerates its absence", () => {
+  const dir = scratch();
+  const file = join(dir, "_run.json");
+  try {
+    assert.equal(readRunWorkflow(dir), null, "no _run.json");
+    for (const bad of ["{", "null", "{}", '{"workflow": 7}', '{"workflow": "../x"}']) {
+      writeFileSync(file, bad);
+      assert.equal(readRunWorkflow(dir), null, bad);
+    }
+    writeFileSync(file, '{"workflow": "quick-fix"}');
+    assert.equal(readRunWorkflow(dir), "quick-fix");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

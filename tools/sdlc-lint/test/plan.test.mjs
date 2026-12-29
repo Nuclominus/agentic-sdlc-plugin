@@ -2043,3 +2043,149 @@ test("goal: on core default the shipped policy refuses with the requires_phases 
     assert.match(halt, /Pass --workflow=NAME to pick one, or choose another --policy\./);
   } finally { rmSync(w.dir, { recursive: true, force: true }); }
 });
+
+// ---------------------------------------------------------------- the triage tier
+
+const TRIAGE_PRINT = "🧭 Triage: 1 fix, cause known, one area → 'quick-fix'. Override with --workflow=NAME.";
+const fixBrief = (count = 1) => ["---", "title: Tray thumbnail fades in from empty", "slug: tray-thumb", "narrative_language: en",
+  "triage:", "  kind: fix", "  surface: one-area", "  risk: none", "  proof: host", "  fixes:",
+  ...Array.from({ length: count }, (_, i) => `    - { id: F-${i + 1}, title: "fix ${i + 1}", cause: known }`),
+  "---", "Body.", ""].join("\n");
+
+function triageWorld({ brief = fixBrief(), ...opts } = {}) {
+  const w = world(opts);
+  const shipped = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "plugins", "sdlc", "workflows", "quick-fix.yaml");
+  mkdirSync(join(w.core, "workflows"), { recursive: true });
+  cpSync(shipped, join(w.core, "workflows", "quick-fix.yaml"));
+  const manifest = join(w.core, "manifest.yaml");
+  writeFileSync(manifest, readFileSync(manifest, "utf8").replace("  qa: qa-engineer\n",
+    "  qa: qa-engineer\n  review: reviewer\n  security: security-analyst\n  remediation: developer\n"));
+  write(join(w.proj, "docs", "briefs", "b.md"), brief);
+  const run = (args = "") => resolvePlan({ cwd: w.proj, args: `--brief=docs/briefs/b.md ${args}`, env: w.env });
+  const saved = (runJson, text = brief) => {
+    write(join(w.proj, "docs", "plans", "tray-thumb", "_brief.md"), text);
+    if (runJson) write(join(w.proj, "docs", "plans", "tray-thumb", ".checkpoint", "_run.json"), runJson);
+    return (args = "") => resolvePlan({ cwd: w.proj, args: `--resume=tray-thumb ${args}`, env: w.env });
+  };
+  return { w, run, saved, done: () => rmSync(w.dir, { recursive: true, force: true }) };
+}
+
+test("triage: a one-fix brief resolves quick-fix, reads the brief as its spec and says so once", () => {
+  const t = triageWorld();
+  try {
+    const { plan, halt, prints } = t.run();
+    assert.equal(halt, null);
+    assert.equal(plan.workflow.tier, "triage");
+    assert.equal(plan.workflow.name, "quick-fix");
+    assert.equal(plan.workflow.spec_file, "_brief.md");
+    assert.deepEqual(plan.triage, {
+      values: { kind: "fix", surface: "one-area", risk: "none", proof: "host", fixes: [{ id: "F-1", title: "fix 1", cause: "known" }] },
+      row: 4, recipe: "quick-fix", overridden: false,
+    });
+    assert.equal(prints.filter((p) => p === TRIAGE_PRINT).length, 1);
+  } finally { t.done(); }
+});
+
+test("triage: an override keeps the table's choice in the plan, marked, and prints no triage line", () => {
+  const t = triageWorld();
+  try {
+    for (const args of ["--workflow=demo-flow", "--no-auto-workflow"]) {
+      const { plan, halt, prints } = t.run(args);
+      assert.equal(halt, null, args);
+      assert.equal(plan.workflow.name, "demo-flow", args);
+      assert.equal(plan.workflow.spec_file, "01-business-analysis.md", args);
+      assert.equal(plan.triage.recipe, "quick-fix", args);
+      assert.equal(plan.triage.overridden, true, args);
+      assert.ok(!prints.some((p) => p.startsWith("🧭 Triage")), args);
+    }
+    assert.equal(t.run("--workflow=quick-fix").plan.triage.overridden, false, "asking for the same recipe changes nothing");
+  } finally { t.done(); }
+});
+
+test("triage: too many fixes halt unless the user picked the recipe", () => {
+  const t = triageWorld({ brief: fixBrief(6) });
+  try {
+    const halted = t.run();
+    assert.equal(halted.plan, null);
+    assert.match(halted.halt, /^❌ --brief: 6 fixes in one brief — the limit is 5\./);
+    const { plan, halt } = t.run("--workflow=demo-flow");
+    assert.equal(halt, null);
+    assert.deepEqual([plan.triage.row, plan.triage.recipe, plan.triage.overridden], [2, null, true]);
+  } finally { t.done(); }
+});
+
+test("triage: --policy=goal resolves the profile default, which halts when it does not qualify either", () => {
+  const good = triageWorld({ recipe: REVIEWED_RECIPE });
+  const bad = triageWorld();
+  try {
+    for (const t of [good, bad]) write(join(t.w.proj, ".sdlc", "sdlc-policies", "goal.yaml"), GOAL_YAML);
+    const { plan, halt, prints } = good.run("--policy=goal");
+    assert.equal(halt, null);
+    assert.equal(plan.workflow.name, "demo-flow");
+    assert.equal(plan.workflow.tier, "triage");
+    assert.deepEqual([plan.triage.row, plan.triage.recipe, plan.triage.overridden], [4, "demo-flow", false]);
+    assert.ok(prints.some((p) => p.includes("(policy 'goal' requires test, which 'quick-fix' does not run)")));
+
+    const refused = bad.run("--policy=goal");
+    assert.equal(refused.plan, null);
+    assert.match(refused.halt, /Policy 'goal' requires phase\(s\) review, test, which workflow 'demo-flow' does not run/);
+  } finally { good.done(); bad.done(); }
+});
+
+test("triage: --resume restores the recipe the run started with", () => {
+  const t = triageWorld();
+  try {
+    const { plan, halt } = t.saved({ workflow: "demo-flow" })();
+    assert.equal(halt, null);
+    assert.equal(plan.workflow.name, "demo-flow");
+    assert.equal(plan.workflow.tier, "resume");
+    assert.deepEqual([plan.triage.row, plan.triage.recipe, plan.triage.overridden], [4, "quick-fix", true]);
+  } finally { t.done(); }
+});
+
+test("triage: --resume without a usable saved recipe falls through to the table", () => {
+  const t = triageWorld();
+  try {
+    const { plan } = t.saved({ task_slug: "tray-thumb" })();
+    assert.equal(plan.workflow.tier, "triage");
+    assert.equal(plan.workflow.name, "quick-fix");
+  } finally { t.done(); }
+});
+
+test("triage: --resume of a run without triage ignores the saved recipe, as before", () => {
+  const t = triageWorld();
+  try {
+    for (const text of ["Plain description.\n", "---\ntitle: x\n---\nBody.\n"]) {
+      const { plan, warnings } = t.saved({ workflow: "quick-fix" }, text)();
+      assert.equal(plan.workflow.name, "demo-flow");
+      assert.equal(plan.workflow.tier, "profile_default");
+      assert.equal(plan.triage, null);
+      assert.ok(!warnings.some((x) => x.includes("_brief.md")));
+    }
+  } finally { t.done(); }
+});
+
+test("triage: a damaged saved triage is warned about on --resume, in prints too", () => {
+  const t = triageWorld();
+  try {
+    const { plan, prints, warnings } = t.saved({ workflow: "quick-fix" }, fixBrief().replace("risk: none", "risk: low"))();
+    assert.equal(plan.triage, null);
+    const want = "WARN: --resume: _brief.md: frontmatter `triage.risk` must be one of none, sensitive";
+    assert.ok(warnings.includes(want), warnings.join("\n"));
+    assert.equal(prints.filter((p) => p === want).length, 1);
+  } finally { t.done(); }
+});
+
+test("triage: a brief without it, or of another kind, selects as before", () => {
+  const plain = fixBrief().replace(/triage:[\s\S]*?\n---/, "---");
+  for (const brief of [plain, plain.replace("\n---\nBody", "\ntriage: { kind: other }\n---\nBody")]) {
+    const t = triageWorld({ brief });
+    try {
+      const { plan, halt } = t.run();
+      assert.equal(halt, null);
+      assert.equal(plan.triage, null);
+      assert.equal(plan.workflow.name, "demo-flow");
+      assert.equal(plan.workflow.tier, "profile_default");
+    } finally { t.done(); }
+  }
+});

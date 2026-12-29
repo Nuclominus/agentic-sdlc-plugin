@@ -431,8 +431,15 @@ export function matchNamedRecipe({ args = "", recipes = [] } = {}) {
   ] };
 }
 
+export function readRunWorkflow(checkpointDir) {
+  try {
+    const name = JSON.parse(readFileSync(join(checkpointDir, "_run.json"), "utf8"))?.workflow;
+    return typeof name === "string" && NAME_RE.test(name) ? name : null;
+  } catch { return null; }
+}
+
 /** Step 1 — the name precedence, tier by tier. */
-export function resolveWorkflowName({ args = "", activeWorkflow = null, recipes = [], signals = null, profileDefault = null } = {}) {
+export function resolveWorkflowName({ args = "", activeWorkflow = null, recipes = [], signals = null, profileDefault = null, triaged = null, resumedWorkflow = null } = {}) {
   const warnings = [];
   const explicit = /--workflow=([^\s]+)/.exec(String(args));
   if (explicit) return { name: explicit[1], tier: "--workflow", autoselected: false, print: null, warnings };
@@ -441,10 +448,17 @@ export function resolveWorkflowName({ args = "", activeWorkflow = null, recipes 
   if (named) warnings.push(...named.warnings);
   if (named?.name) return { name: named.name, tier: "named_in_prose", autoselected: false, print: named.print, warnings };
 
+  if (resumedWorkflow) return { name: resumedWorkflow, tier: "resume", autoselected: false, print: null, warnings };
+  const noAuto = /--no-auto-workflow\b/.test(String(args));
+  if (triaged && !noAuto) {
+    if (triaged.halt) return { halt: triaged.halt, warnings };
+    return { name: triaged.name, tier: "triage", autoselected: true, print: triaged.print, warnings };
+  }
+
   if (activeWorkflow) return { name: activeWorkflow, tier: "active_workflow", autoselected: false, print: null, warnings };
   // An abstaining auto-select (ADR-0040) still owes its print; the name comes from tier 4.
   let withheldPrint = null;
-  if (signals && !/--no-auto-workflow\b/.test(String(args))) {
+  if (signals && !noAuto) {
     const auto = autoSelect(recipes, signals, args);
     if (auto?.name) return { name: auto.name, tier: "auto", autoselected: true, satisfied: auto.satisfied, print: auto.print, warnings };
     if (auto) withheldPrint = auto.print;
