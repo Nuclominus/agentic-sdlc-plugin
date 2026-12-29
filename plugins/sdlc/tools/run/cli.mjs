@@ -12,6 +12,7 @@ import { finishRun } from "./finish.mjs";
 import { sealStale } from "./seal.mjs";
 import { resumePreflight } from "./reentry.mjs";
 import { recordRound, recordAnswer, prepareDelta } from "./loop.mjs";
+import { startScope, checkScope, answerScope } from "./scope.mjs";
 
 const args = process.argv.slice(2);
 const cmd = args[0];
@@ -29,6 +30,7 @@ function usage() {
   console.error("       loop <slug-or-dir> --phase <name> [--kind review|test|security|qa] [--max-rounds <n>] [--aspects <n>] [--pass <label>] --summary <count lines> [--blocked] [--json]");
   console.error("       loop <slug-or-dir> --phase <name> --answer <choice> [--pass <label>] [--note <text>] [--json]");
   console.error("       delta <slug-or-dir> --phase <name> --report <path> [--pass <label> | --from <phase>] [--json]");
+  console.error("       scope <slug-or-dir> [--start | --answer continue|stop] [--json]");
   return 2;
 }
 function round2(n) { return Math.round(n * 100) / 100; }
@@ -40,7 +42,7 @@ function runDirOf(target) {
   return existsSync(join(direct, ".checkpoint")) ? direct : join(root, "docs", "plans", target);
 }
 
-if (!["finish", "seal-stale", "resume-check", "loop", "delta"].includes(cmd)) {
+if (!["finish", "seal-stale", "resume-check", "loop", "delta", "scope"].includes(cmd)) {
   code = usage();
 } else if (cmd === "loop" || cmd === "delta") {
   const target = args[1] && !args[1].startsWith("--") ? args[1] : null;
@@ -68,6 +70,34 @@ if (!["finish", "seal-stale", "resume-check", "loop", "delta"].includes(cmd)) {
         console.log(`loop: ${phase} round ${r.round} answered ${r.answer}`);
       } else {
         console.log(`loop: ${phase}${r.pass ? ` pass ${r.pass}` : ""} round ${r.round}/${r.max_rounds}  blocking=${r.blocking ?? "?"}  decision=${r.decision}` +
+          (r.action ? `  action=${r.action}` : "") + `  (${r.reason})`);
+      }
+      for (const w of r.warnings ?? []) console.error(w);
+    } catch (e) {
+      if (jsonOut) console.log(JSON.stringify({ command: cmd, ok: false, error: e.message }));
+      else console.error(`✗ ${cmd}: ${e.message}`);
+      code = 2;
+    }
+  }
+} else if (cmd === "scope") {
+  const target = args[1] && !args[1].startsWith("--") ? args[1] : null;
+  const start = args.includes("--start");
+  const answering = args.includes("--answer");
+  const answer = opt("--answer");
+  if (!target || (start && answering) || (answering && answer == null)) {
+    code = usage();
+  } else {
+    const checkpointDir = join(runDirOf(target), ".checkpoint");
+    const env = process.env.SDLC_NONINTERACTIVE;
+    try {
+      const r = start ? startScope({ checkpointDir, cwd: root })
+        : answering ? answerScope({ checkpointDir, answer })
+          : checkScope({ checkpointDir, cwd: root, headless: env === "true" || env === "1" });
+      if (jsonOut) console.log(JSON.stringify({ command: cmd, ok: true, ...r }));
+      else if (start) console.log(`scope: baseline ${r.start_tree ?? "—"}`);
+      else if (answering) console.log(`scope: ${r.verdict} answered ${r.answer}`);
+      else {
+        console.log(`scope: ${r.verdict}  files=${r.files ?? "?"} loc=${r.loc ?? "?"}  security=${r.run_security ? "run" : "skip"}` +
           (r.action ? `  action=${r.action}` : "") + `  (${r.reason})`);
       }
       for (const w of r.warnings ?? []) console.error(w);

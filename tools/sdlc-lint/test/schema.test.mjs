@@ -54,7 +54,8 @@ test("run.schema accepts resolved scope limits, null meaning none, and rejects a
   const run = (scope) => v({ task_slug: "x", workflow: "quick-fix", resolved_phases: [{ name: "qa", kind: "plain" }], scope });
   assert.ok(run({ max_files: 5, max_loc: null, sensitive_paths: ["auth"] }));
   assert.equal(run({ max_files: 5, max_loc: 200 }), false);
-  assert.equal(run({ max_files: 0, max_loc: 200, sensitive_paths: [] }), false);
+  assert.equal(run({ max_files: 0, max_loc: 200, sensitive_paths: ["auth"] }), false);
+  assert.equal(run({ max_files: 5, max_loc: 200, sensitive_paths: [] }), false);
 });
 
 test("manifest.schema takes sensitive_paths from a foundation, not from a framework", () => {
