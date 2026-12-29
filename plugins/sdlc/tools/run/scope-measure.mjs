@@ -5,6 +5,9 @@ import { execFileSync } from "node:child_process";
 import { TREE_ID, snapshotTree } from "./loop.mjs";
 
 const DIFF = ["diff", "-z", "--no-abbrev", "--no-renames", "--ignore-submodules=none"];
+// Every option a user's git configuration could change is set here, and git quotes odd names onto one line.
+const PATCH = ["diff", "--patch", "--text", "--unified=0", "--inter-hunk-context=0", "--no-renames", "--no-ext-diff", "--no-textconv",
+  "--no-color", "--no-color-moved", "--src-prefix=a/", "--dst-prefix=b/", "--submodule=short", "--ignore-submodules=none"];
 const GITLINK = "160000";
 const isId = (v) => typeof v === "string" && TREE_ID.test(v);
 
@@ -160,8 +163,24 @@ function uncountable(root, entries) {
 function publishable(repo, before, startHead, revs) {
   const touched = new Set(rawDiff(repo, revs(startHead)).map((e) => e.path));
   const ours = (entry) => touched.has(entry.path);
-  if (!touched.size) return { files: [], entries: [] };
-  return { files: numstat(repo, revs(before)).filter(ours), entries: rawDiff(repo, revs(before)).filter(ours) };
+  if (!touched.size) return { files: [], entries: [], ours };
+  return { files: numstat(repo, revs(before)).filter(ours), entries: rawDiff(repo, revs(before)).filter(ours), ours };
+}
+
+/** Each version of the change a push could publish: on disk, committed, staged. Throws when one cannot be read. */
+export function readVersions({ repo, before, after }, { files, startHead }) {
+  const { root } = repo;
+  const disk = (rev) => between(rev, after);
+  const committed = (rev) => between(rev, "HEAD");
+  const staged = (rev) => ["--cached", "--end-of-options", rev];
+  const versions = [{ side: "on disk", revs: disk, files, entries: rawDiff(repo, disk(before)), ours: () => true }];
+  const head = headCommit(root);
+  if (head === null && startHead !== null) throw new Error("HEAD no longer resolves to a commit");
+  const base = head === null ? git(root, ["hash-object", "-t", "tree", "--stdin"], { input: "" }).trim() : startHead;
+  if (!isId(base)) throw new Error("the commit at the start of the run is not recorded");
+  if (head !== null) versions.push({ side: "committed", revs: committed, ...publishable(repo, before, base, committed) });
+  versions.push({ side: "staged", revs: staged, ...publishable(repo, before, base, staged) });
+  return versions;
 }
 
 // One entry per path, holding its largest version.
@@ -177,27 +196,66 @@ function largest(...versions) {
 }
 
 /** Why a change that looks small may be more than that, or null. `judge` gives the verdict on a list of files. */
-export function blindSpot({ repo, before, after }, { files, startHead, judge }) {
-  const { root } = repo;
-  const unseen = unseenOnDisk(repo, after) ?? uncountable(root, rawDiff(repo, between(before, after)));
+export function blindSpot({ repo, after }, versions, judge) {
+  const unseen = unseenOnDisk(repo, after);
   if (unseen) return unseen;
-
-  const head = headCommit(root);
-  const sides = [["staged", (rev) => ["--cached", "--end-of-options", rev]]];
-  let base = startHead;
-  if (head === null && startHead !== null) return "HEAD no longer resolves to a commit";
-  if (head !== null) sides.unshift(["committed", (rev) => between(rev, head)]);
-  else base = git(root, ["hash-object", "-t", "tree", "--stdin"], { input: "" }).trim();
-  if (!isId(base)) return "the commit at the start of the run is not recorded";
-
-  let all = files;
-  for (const [side, revs] of sides) {
-    const own = publishable(repo, before, base, revs);
-    const problem = uncountable(root, own.entries);
+  let all = [];
+  for (const { side, files, entries } of versions) {
+    const problem = uncountable(repo.root, entries);
     if (problem) return `${side} work: ${problem}`;
-    all = largest(all, own.files);
+    all = largest(all, files);
     const { verdict, reason, sensitive_files } = judge(all);
     if (verdict !== "within") return `${side} work counted: ${sensitive_files.length ? `sensitive path ${sensitive_files[0]}` : reason}`;
   }
   return null;
+}
+
+// The added lines of a patch that match, as [path, line]. Hunk counts, not prefixes, tell content from headers.
+function addedMatches(patch, paths, pattern) {
+  const found = [];
+  let file = -1;
+  let line = 0;
+  let removed = 0;
+  let added = 0;
+  for (const text of patch.split("\n")) {
+    if (removed > 0 || added > 0) {
+      const mark = text[0];
+      if (mark === "\\") continue;
+      if (mark === "+") {
+        if (pattern.test(text.slice(1))) found.push([paths[file], line]);
+        line += 1;
+        added -= 1;
+      } else if (mark === "-") {
+        removed -= 1;
+      } else {
+        line += 1;
+        added -= 1;
+        removed -= 1;
+      }
+      if (removed < 0 || added < 0) throw new Error("unreadable patch");
+      continue;
+    }
+    if (text.startsWith("diff --git ")) { file += 1; continue; }
+    const hunk = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(text);
+    if (hunk) {
+      removed = Number(hunk[1] ?? 1);
+      line = Number(hunk[2]);
+      added = Number(hunk[3] ?? 1);
+    }
+  }
+  if (removed || added || file + 1 !== paths.length) throw new Error("the patch does not match its file list");
+  return found;
+}
+
+/** `path:line` of every added line that matches, over all versions. Never carries the matched text. */
+export function scanAdded({ repo, before }, versions, pattern) {
+  const found = new Map();
+  for (const { revs, entries, ours } of versions) {
+    if (!entries.length) continue;
+    // Patches come in the order of the raw list; a type change is written as a deletion and a creation.
+    const paths = rawDiff(repo, revs(before)).flatMap((e) => (e.status === "T" ? [e.path, e.path] : [e.path]));
+    const patch = git(repo.root, [...PATCH, ...revs(before), ...repo.pathspec]);
+    for (const [path, line] of addedMatches(patch, paths, pattern)) if (ours({ path })) found.set(`${path}:${line}`, [path, line]);
+  }
+  return [...found].sort(([, [a, m]], [, [b, n]]) => (a < b ? -1 : a > b ? 1 : m - n)).map(([place]) => place);
 }

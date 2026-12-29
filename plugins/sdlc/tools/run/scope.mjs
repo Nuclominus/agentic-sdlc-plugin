@@ -4,7 +4,8 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { capAction, readRunPolicyValues, runIdentity } from "./loop.mjs";
 import { loadCheckpoints } from "./reentry.mjs";
-import { blindSpot, measureChange, takeBaseline } from "./scope-measure.mjs";
+import { blindSpot, measureChange, readVersions, scanAdded, takeBaseline } from "./scope-measure.mjs";
+import { SECRET_WORDS } from "../resolve/skiprules.mjs";
 
 export const SCOPE_FILE = "_scope.json";
 export const SCOPE_ANSWERS = ["continue", "stop"];
@@ -108,26 +109,45 @@ export function startScope({ checkpointDir, cwd = process.cwd() }) {
   return { start_tree, warnings };
 }
 
+// git's own error text is dropped: a scan error must not carry file content.
+function attempt(what, fn) {
+  try { return { value: fn() }; } catch { return { failed: `git could not ${what}` }; }
+}
+
 export function checkScope({ checkpointDir, cwd = process.cwd(), headless = false, now = Date.now() }) {
   const { limits, sensitive, problem } = readRunScope(checkpointDir);
   const { state } = readState(checkpointDir);
   const { files, why, change } = measureChange(state.start_tree, cwd);
   const judge = (list) => judgeScope({ files: list, limits, sensitive });
   const judged = judge(files);
-  if (problem) Object.assign(judged, { verdict: "unknown", sensitive_files: [], reason: problem });
-  else if (!files) judged.reason = why;
-  else if (judged.verdict === "within") {
-    let blind;
-    try { blind = blindSpot(change, { files, startHead: state.start_head, judge }); }
-    catch { blind = "git could not confirm that the whole change was measured (a submodule, or the commit at the start, may be unreadable)"; }
-    if (blind) Object.assign(judged, { verdict: "unknown", reason: blind });
+  const warnings = problem ? [`WARN: scope not judged — ${problem}; security will run`] : [];
+  let secret_matches = [];
+
+  if (!files) judged.reason = why;
+  else {
+    const versions = attempt("read the committed and staged work since the commit at the start (HEAD or that commit may be gone)",
+      () => readVersions(change, { files, startHead: state.start_head }));
+    const scan = versions.failed ? versions : attempt("scan the added lines for secret words",
+      () => scanAdded(change, versions.value, new RegExp(SECRET_WORDS, "i")));
+    secret_matches = scan.value ?? [];
+    if (judged.verdict === "within") {
+      const blind = versions.failed ? versions : attempt("confirm that the whole change was measured (a submodule may be unreadable)",
+        () => blindSpot(change, versions.value, judge));
+      const doubt = blind.failed ?? blind.value ?? scan.failed;
+      if (doubt) Object.assign(judged, { verdict: "unknown", reason: doubt });
+      else if (secret_matches.length) Object.assign(judged, { verdict: "sensitive", reason: `${secret_matches.length} added line(s) with a secret word` });
+    } else if (scan.failed) {
+      warnings.push(`WARN: added lines not scanned for secret words — ${scan.failed}; security will run`);
+    }
   }
+  if (problem) Object.assign(judged, { verdict: "unknown", sensitive_files: [], reason: problem });
+
   const { verdict, loc, sensitive_files, reason } = judged;
   const action = verdict === "oversize" ? capAction(readRunPolicyValues(checkpointDir).values.global.on_cap, headless) : null;
-  const entry = { at: new Date(now).toISOString().replace(/\.\d{3}Z$/, "Z"), verdict, action, files: judged.files, loc, sensitive_files };
-  if (state.run !== null) writeState(checkpointDir, { ...state, checks: [...state.checks, entry] });
-  const warnings = problem ? [`WARN: scope not judged — ${problem}; security will run`] : [];
-  return { verdict, action, run_security: verdict !== "within", files: judged.files, loc, sensitive_files, reason, warnings };
+  const result = { verdict, action, files: judged.files, loc, sensitive_files, secret_matches };
+  const at = new Date(now).toISOString().replace(/\.\d{3}Z$/, "Z");
+  if (state.run !== null) writeState(checkpointDir, { ...state, checks: [...state.checks, { at, ...result }] });
+  return { ...result, run_security: verdict !== "within", reason, warnings };
 }
 
 export function answerScope({ checkpointDir, answer }) {

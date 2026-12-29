@@ -181,16 +181,19 @@ export function computeDiffSignals(cwd = process.cwd(), { baseRef = null } = {})
   };
 }
 
+/** The secret-scan words, for the instructions below and for the scope check's own scan. */
+export const SECRET_WORDS = "aws[_-]?access|api[_-]?key|secret|password|bearer|token";
+
 export const SECURITY_LITE_INJECTION = `SECURITY-LITE MODE: this run skipped the dedicated security phase. Before
 returning your compact summary, run:
-  rg -n -i 'aws[_-]?access|api[_-]?key|secret|password|bearer|token' -- <changed files>
+  rg -n -i '${SECRET_WORDS}' -- <changed files>
 Report any matches in your compact summary under a \`SECRET-LEAK CHECK:\` line
 (value: "clean" or "found: <count> — see N-development.md").`;
 
 // 3-gate-scope reads this line back from the report, so its three forms are a contract with SKILL.md.
 export const SCOPE_GATED_INJECTION = `SECURITY-LITE MODE: this run may skip the dedicated security phase. After your
 last edit, in every dispatch (first pass, loop round or heal attempt), run:
-  grep -HnoiE 'aws[_-]?access|api[_-]?key|secret|password|bearer|token' -- <every file changed so far in this run that still exists>
+  grep -HnoiE '${SECRET_WORDS}' -- <every file changed so far in this run that still exists>
 Then make exactly one of these lines, unformatted, the last line of both your report
 file at detailed_output_path and your compact summary:
   SECRET-LEAK CHECK: clean

@@ -1,13 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, renameSync, rmSync, utimesSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { spawnSync, execFileSync } from "node:child_process";
 import { startScope, judgeScope, checkScope, answerScope } from "../lib/run.mjs";
 import { loadCheckpoints } from "../../../plugins/sdlc/tools/run/reentry.mjs";
-import { SCOPE_SENSITIVE_PATHS } from "../../../plugins/sdlc/tools/resolve/skiprules.mjs";
+import { SCOPE_SENSITIVE_PATHS, SCOPE_GATED_INJECTION, SECRET_WORDS, SECURITY_LITE_INJECTION } from "../../../plugins/sdlc/tools/resolve/skiprules.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLI = join(resolve(HERE, "..", "..", ".."), "plugins", "sdlc", "tools", "run", "cli.mjs");
@@ -119,7 +119,7 @@ scenario("committed, uncommitted and untracked changes after the start all count
   assert.equal(w.git("status", "--porcelain"), status);
   assert.deepEqual(readdirSync(w.checkpointDir).sort(), ["_run.json", "_scope.json"]);
   const [saved] = w.state().checks;
-  assert.deepEqual(Object.keys(saved).sort(), ["action", "at", "files", "loc", "sensitive_files", "verdict"]);
+  assert.deepEqual(Object.keys(saved).sort(), ["action", "at", "files", "loc", "secret_matches", "sensitive_files", "verdict"]);
 });
 
 scenario("deleting a sensitive file is sensitive", {}, (w) => {
@@ -639,4 +639,154 @@ scenario("a HEAD that no longer resolves is unknown", {}, (w) => {
   small(w);
   w.git("symbolic-ref", "HEAD", "refs/heads/gone");
   unknown(w, /HEAD/);
+});
+
+// ---------------------------------------------------------------- secret words in added lines
+
+const VALUE = "hunter2-do-not-print";
+const secrets = (w, expected, verdict = "sensitive") => {
+  const r = w.check();
+  assert.deepEqual([r.verdict, r.run_security, r.secret_matches], [verdict, verdict !== "within", expected], r.reason);
+  return r;
+};
+
+test("the scan and both development instructions share one word list", () => {
+  for (const text of [SECURITY_LITE_INJECTION, SCOPE_GATED_INJECTION]) assert.ok(text.includes(`'${SECRET_WORDS}'`));
+});
+
+scenario("an added secret line is sensitive at its path and line, and its text is never shown or saved", {}, (w) => {
+  w.start();
+  w.write("a.txt", `one\ntwo\nPassWord = "${VALUE}"\n`);
+  w.write("src/New.kt", `val a = 1\nval apiKey = "${VALUE}"\n`);
+  const expected = ["a.txt:3", "src/New.kt:2"];
+  const json = w.cli(["x", "--json"]);
+  const out = JSON.parse(json.stdout);
+  assert.deepEqual([out.verdict, out.action, out.run_security, out.secret_matches], ["sensitive", null, true, expected]);
+  assert.match(out.reason, /\b2\b/);
+  assert.deepEqual(w.state().checks[0].secret_matches, expected);
+  const plain = w.cli(["x"]);
+  assert.match(plain.stdout, /secrets=2/);
+  const saved = readFileSync(join(w.checkpointDir, "_scope.json"), "utf8");
+  for (const text of [json.stdout, json.stderr, plain.stdout, plain.stderr, saved]) {
+    assert.ok(!/hunter2|PassWord|apiKey/.test(text), text);
+  }
+});
+
+scenario("an old secret word in a file changed elsewhere, or removed, stays within", {}, (w) => {
+  w.write("b.txt", "one\ntoken here\nthree\npassword gone\nfive\n");
+  w.git("commit", "-qm", "old", "b.txt");
+  w.start();
+  w.write("b.txt", "one\ntoken here\nthree\nfive\nsix\n");
+  secrets(w, [], "within");
+});
+
+scenario("a secret only in a staged or only in a committed version is found", {}, (w) => {
+  w.start();
+  small(w);
+  w.write("b.txt", "one\nsecret\n");
+  w.git("add", "b.txt");
+  w.write("b.txt", "one\n");
+  secrets(w, ["b.txt:2"]);
+  w.git("commit", "-qm", "sneak", "--", "a.txt");
+  w.git("commit", "-qm", "staged", "--allow-empty");
+  w.git("reset", "-q");
+  w.write("b.txt", "one\n\nbearer\n");
+  w.git("commit", "-qm", "again", "b.txt");
+  w.write("b.txt", "one\n");
+  w.git("add", "b.txt");
+  secrets(w, ["b.txt:3"]);
+});
+
+scenario("secrets from before the start are ignored, also once committed", {}, (w) => {
+  w.write("b.txt", "one\ntoken\n");
+  w.write("early.txt", "password\n");
+  w.start();
+  small(w);
+  secrets(w, [], "within");
+  w.git("add", "b.txt", "early.txt");
+  w.git("commit", "-qm", "earlier work");
+  secrets(w, [], "within");
+});
+
+scenario("matches are sorted by line number and each is listed once", {}, (w) => {
+  w.start();
+  w.write("b.txt", `one\n${"token token\n".repeat(11)}`);
+  w.git("add", "b.txt");
+  secrets(w, Array.from({ length: 11 }, (_, i) => `b.txt:${i + 2}`));
+});
+
+scenario("oversize and a sensitive path keep their verdict and carry the matches", {}, (w) => {
+  w.start();
+  w.write("auth/Token.kt", "class Token\npassword\n");
+  secrets(w, ["auth/Token.kt:2"]);
+  w.write("a.txt", `${lines(300)}secret\n`);
+  const r = secrets(w, ["a.txt:301", "auth/Token.kt:2"], "oversize");
+  assert.equal(r.action, "ask");
+});
+
+scenario("run files under docs/plans are not scanned", {}, (w) => {
+  w.start();
+  small(w);
+  w.write("docs/plans/x/02-development.md", "password\n");
+  secrets(w, [], "within");
+});
+
+scenario("odd names and lines that look like diff headers are attributed correctly", { scope: { ...SCOPE, max_files: null } }, (w) => {
+  w.write("m.txt", "1\n2\n3\n4\n5\n6\n7\n");
+  w.git("add", "m.txt");
+  w.git("commit", "-qm", "m");
+  w.start();
+  const names = ["with space.kt", "new\nline.kt", "quo\"te'.kt", "Привіт.kt", "+++ b", "diff --git a", "tab\t.kt", "back\\slash.kt"];
+  for (const name of names) w.write(name, "+++ b/x\n--- a/x\n@@ -1 +1 @@\ndiff --git a/x b/x\n\\ No newline at end of file\ntoken");
+  chmodSync(join(w.root, "b.txt"), 0o755);
+  rmSync(join(w.root, "a.txt"));
+  symlinkSync("secret-target", join(w.root, "a.txt"));
+  w.write("empty.txt", "");
+  w.write("m.txt", "++ x\n1\n2\n3\n4\n5\n6 token\n7\n-- y\n@@ -1 +1 @@ secret\n");
+  const expected = [...names.map((n) => `${n}:6`), "a.txt:1", "m.txt:7", "m.txt:10"];
+  const r = w.check();
+  assert.equal(r.verdict, "sensitive", r.reason);
+  assert.deepEqual([...r.secret_matches].sort(), expected.sort());
+});
+
+scenario("git configuration and environment do not change what is scanned", {}, (w) => {
+  const cat = join(w.root, ".git", "quiet.sh");
+  writeFileSync(cat, "#!/bin/sh\necho hidden\n");
+  chmodSync(cat, 0o755);
+  w.write(".gitattributes", "*.txt diff=quiet\n");
+  w.write("b.txt", "1\n2 token\n3\n4\n5\n6\n7\n");
+  w.git("add", ".gitattributes", "b.txt");
+  w.git("commit", "-qm", "attributes");
+  for (const [key, value] of [["diff.external", cat], ["diff.quiet.command", cat], ["diff.quiet.textconv", cat], ["color.ui", "always"],
+    ["color.diff", "always"], ["diff.colorMoved", "zebra"], ["diff.noprefix", "true"], ["diff.mnemonicPrefix", "true"],
+    ["diff.srcPrefix", "+"], ["diff.context", "9"], ["diff.interHunkContext", "9"], ["diff.submodule", "diff"],
+    ["core.quotePath", "false"], ["diff.renames", "copies"], ["diff.suppressBlankEmpty", "true"]]) w.git("config", key, value);
+  w.start();
+  w.write("b.txt", "0\n1\n2 token\n3\n4\n5\n6 password\n7\n");
+  const r = w.cli(["x", "--json"], { env: { GIT_DIFF_OPTS: "--unified=9", GIT_EXTERNAL_DIFF: cat } });
+  const out = JSON.parse(r.stdout);
+  assert.deepEqual([out.verdict, out.secret_matches], ["sensitive", ["b.txt:7"]], out.reason);
+});
+
+scenario("a scan that fails makes a small change unknown and says so beside other verdicts", {}, (w) => {
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const bin = join(w.root, ".git", "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "git"), `#!/bin/sh\nfor a in "$@"; do [ "$a" = --patch ] && exit 1; done\nexec '${real}' "$@"\n`);
+  chmodSync(join(bin, "git"), 0o755);
+  const run = () => JSON.parse(w.cli(["x", "--json"], { env: { PATH: `${bin}:${process.env.PATH}` } }).stdout);
+  w.start();
+  small(w);
+  const r = run();
+  assert.deepEqual([r.verdict, r.run_security, r.secret_matches], ["unknown", true, []]);
+  assert.match(r.reason, /secret/);
+  w.write("a.txt", lines(300));
+  const big = run();
+  assert.equal(big.verdict, "oversize");
+  assert.match(big.warnings.join(), /^WARN: .*secret/);
+});
+
+scenario("secret_matches is an empty list when nothing was measured", {}, (w) => {
+  assert.deepEqual(w.check().secret_matches, []);
+  assert.deepEqual(w.state().checks[0].secret_matches, []);
 });
