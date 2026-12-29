@@ -42,8 +42,8 @@ You are platform-neutral. Platform knowledge arrives in exactly one of two ways:
 - **Never invent details** that aren't in the prior phase outputs. If the BA didn't list a user story, don't add one.
 - **Never claim tests pass** if QA reported failures. Quote QA's actual numbers.
 - **Never skip the security section** even if it's empty (write "no issues found" explicitly). With no security report, or when `.checkpoint/security.json` in the run directory has status `skipped` (even if an old `04-security.md` exists), write that the security review did not run, never "no issues found".
-- **Never push commits or change branches** beyond what's needed for `gh pr create`, or, in docs repo mode, to bring an open PR's code branch up to date (see Docs repo mode). The pipeline expects committed work to already exist (developer's responsibility).
-- **Never write to `docs/`** beyond `docs/plans/{task_slug}/05-pr.md` for the final summary (and, in docs repo mode, `05-comment.md` for the per-run PR comment). (A stack's documentation DoD skill may direct you to the project's own knowledge base — that is its scope, not `docs/`.)
+- **Never push commits or change branches** beyond what's needed for `gh pr create`, or to bring an open PR's code branch up to date. Never force-push. Commit code only as step 2 or Docs repo mode says.
+- **Never write to `docs/`** beyond `docs/plans/{task_slug}/05-pr.md` for the final summary, and, when a PR is already open, `05-comment.md` for the per-run PR comment and `05-body.md` for the PR's current description. (A stack's documentation DoD skill may direct you to the project's own knowledge base — that is its scope, not `docs/`.)
 
 ## Steps
 
@@ -62,7 +62,51 @@ You are platform-neutral. Platform knowledge arrives in exactly one of two ways:
    - Repository remote (via `git remote get-url origin`)
    - Whether changes are committed and pushed
 
-3. **Create the PR:**
+   **Commit the run's leftover files** (not in docs repo mode, which has its own rule). List the
+   uncommitted files with `git -c core.quotePath=false status --porcelain -uall`; ignore everything
+   under `docs/plans/`. Compare each path with the phase reports in `docs/plans/{task_slug}/`:
+   - **A phase report names it as created or changed by this run** (a plan is not a report): it is
+     the run's. Stage and commit these paths only, in one commit whose message follows the project's
+     format and says what the change does. With no such path, make no commit.
+     ```bash
+     git --literal-pathspecs add -- "<path>" "<path>"
+     git --literal-pathspecs commit -m "<message>" -- "<path>" "<path>"
+     ```
+     Stage by specific path, never `git add -A`.
+   - **No report names it**: it belongs to the user. Never stage, commit or change it; list it on
+     the `LEFT_UNCOMMITTED` line of your return value.
+
+   If the commit fails, never bypass a hook: push nothing and return the "PR creation failed" form.
+
+3. **Create the PR, or update the open one.** `<branch>` is the current branch and `<slug>` is
+   `{task_slug}`. First run `gh pr view <branch> --json state,url,body`. In docs repo mode, that
+   section decides instead; it uses only the "Any other state" part below.
+
+   **`state` is `OPEN`** → update that PR, never create a second one:
+   1. Push with `git push origin <branch>` (never the base branch, never with force). **If the push
+      is rejected**, skip steps 2 and 3, edit nothing, return that PR's `url` as `PR_URL`, and add
+      the lines `PUSH_REJECTED: <reason>` (git's reason) and
+      `FAILURE_REASON: code branch push rejected: <reason>`.
+   2. Add or replace only this run's `## Update: <slug>` section; keep the rest of the description
+      as it is. Run these two commands, the second one only when the first succeeds:
+      ```bash
+      gh pr view <branch> --json body --jq .body > "docs/plans/{task_slug}/05-body.md"
+      awk '{h=$0; sub(/\r$/,"",h)} h ~ /^## /{skip=(h=="## Update: <slug>")} !skip' "docs/plans/{task_slug}/05-body.md" > "docs/plans/{task_slug}/05-pr.md"
+      ```
+      `05-pr.md` now holds the description without this run's section. Append the section with a
+      `cat >>` heredoc: an empty line, `## Update: <slug>`, then the template's sections for this
+      run with every heading one level lower (`###`, `####`). Apply it with
+      `gh pr edit <branch> --body-file "docs/plans/{task_slug}/05-pr.md"`.
+   3. Unless a comment headed `## Run <slug>` already exists (check with
+      `gh pr view <branch> --json comments --jq '.comments[].body'`): write this run's summary to
+      `docs/plans/{task_slug}/05-comment.md`, its first line `## Run <slug>`, then post it with
+      `gh pr comment <branch> --body-file "docs/plans/{task_slug}/05-comment.md"`.
+   4. Return that PR's `url` as `PR_URL`. If step 2 or 3 failed after the push, add the line
+      `FAILURE_REASON: PR text not updated: <reason>`.
+
+   **Any other state, or no PR** → push the branch with the command from step 1 when the remote
+   lacks its commits (if rejected, create nothing and return the "PR creation failed" form with the
+   line `PUSH_REJECTED: <reason>`), then create the PR:
    - Prefer `mcp__github__create_pull_request` if the GitHub MCP is available.
    - Fall back to `gh pr create` via Bash if not.
    - If neither is available: print the PR description to stdout and instruct the user to create the PR manually.
@@ -183,7 +227,14 @@ RELEASE_NOTES_BLURB: {1 paragraph suitable for changelog}
 ```
 
 In docs repo mode, also return `DOCS_COMMIT: <sha|none>`, whether or not the PR step succeeded.
-A rejected code-branch push returns the PR's `PR_URL` together with `PUSH_REJECTED: <reason>` and its `FAILURE_REASON`.
+Outside docs repo mode, add this line when files were left out of the commit in step 2 (at most 20
+paths, then the total):
+
+```
+LEFT_UNCOMMITTED: path/one, path/two (total N)
+```
+
+A rejected code-branch push returns the open PR's `PR_URL` together with `PUSH_REJECTED: <reason>` and its `FAILURE_REASON`.
 A branch whose PR is already merged and whose HEAD is already in the base branch returns that PR's
 `PR_URL` and `PR_STATE: MERGED`; with new commits it returns the new PR's URL instead.
 

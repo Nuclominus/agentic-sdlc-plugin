@@ -722,14 +722,24 @@ Dispatch `documentation` only when the command exits 0 AND `push` is exactly `"c
   holds the full list. Say that a push publishes all of it and that a real key must be rotated.
   Options, in this order: **Stop here**, **Push anyway**. Record the answer:
   `node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" scope "docs/plans/{task_slug}" --push --answer push|stop`.
-  Push anyway → dispatch `documentation`. When `--answer` fails, print its error and follow the
-  answer for this run only: it is not saved, so a resume asks again.
+  Push anyway → dispatch `documentation`. When `--answer` fails, print its error and do not dispatch:
+  the approval is not saved, so the phase's own check would block the push. Take the Stop here
+  branch for this run only; a resume asks again.
 - **`push` is `"stop"`, the command failed, or the user chose Stop here** → print
   `⛔ Push check: {reason, or the command's error}. Nothing was pushed.`, write no checkpoint for the
   phase, set `aborted_at_phase` to `documentation`, leave `cap_status` alone, dispatch nothing more
   and go to Step 5. Never offer to push after a failed command.
 
 Headless, never ask: the command returns `stop` in place of `ask`.
+
+**When `documentation` returned `PUSH_BLOCKED: <reason>`:** the phase repeats this check after its own
+last commit, the check did not clear, and nothing was pushed. Do 3d-1 to 3d-cap for that dispatch,
+skip 3e and 3d-3 (no checkpoint), then:
+
+- **Interactive, the first `PUSH_BLOCKED` of this run** → run this step again from its command. It
+  asks, records and dispatches as above.
+- **Headless, or a second `PUSH_BLOCKED`** → do not ask; take the Stop here branch above with the
+  returned reason, and print each `PUSH_BLOCKED_AT` line. Never dispatch `documentation` a third time.
 
 Never open the listed commits yourself, and never a value in a prompt, print or report.
 
@@ -2590,7 +2600,7 @@ RETURN ONLY a COMPACT summary (≤2K tokens):
 ### documentation
 
 ```
-Create a Pull Request for this feature.
+Create a Pull Request for this feature, or update the branch's open one (your step 3).
 
 Inputs: every prior phase output listed under inputs_available below — read each one that
 exists. Typically:
@@ -2617,11 +2627,35 @@ PR description must include:
 
 Follow project conventions in CLAUDE.md (commit message format, branch naming).
 
-Write the final PR summary to: docs/plans/{task_slug}/05-pr.md
+{IF CONTEXT.scope is not null:}
+Push check, in docs repo mode too. After your last commit and immediately before any push, run (in
+docs repo mode as `(cd "<worktree>" && node …)`):
+  node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" scope "docs/plans/{task_slug}" --push --json
+It only checks; it pushes nothing. Push only when it exits 0 and `push` is exactly `"clear"`.
+Otherwise push nothing, create or edit no PR, post no comment, do not run the check again, and
+return `PR_URL: null` with these lines, one PUSH_BLOCKED_AT for each entry that is not `harmless`:
+PUSH_BLOCKED: {its `reason`, or its error}
+PUSH_BLOCKED_AT: {path:line} {commit}
+Never open the listed commits, and never write the value: path, line and commit only.
+When you committed leftover files (your step 2), also read `start_head` and `start_tree` in
+docs/plans/{task_slug}/.checkpoint/_scope.json. If both are set, run
+`git diff --name-only {start_head} {start_tree}`: it lists the files that already held uncommitted
+changes before this run. Name each one you committed on this line of your return value:
+MIXED_FILES: {paths} (may also contain the user's changes from before the run)
 
-RETURN: PR URL + 1-paragraph release-notes blurb suitable for changelog. When the per-call
-context carries docs_repo_rules, also return the line DOCS_COMMIT: <sha|none>.
+Write the final PR summary to: docs/plans/{task_slug}/05-pr.md
+When a PR is already open, your steps build that file from its current description: never replace it
+with the summary alone.
+
+RETURN: PR URL + 1-paragraph release-notes blurb suitable for changelog, and every other line your
+Return value section or this prompt names. When the per-call context carries docs_repo_rules, also
+return the line DOCS_COMMIT: <sha|none>.
 ```
+
+**After the documentation phase returns, in every mode**, print each `LEFT_UNCOMMITTED`,
+`MIXED_FILES` and `FAILURE_REASON` line it returned, and repeat it in the final summary. Outside docs
+repo mode, a `PUSH_REJECTED: <reason>` line means the PR does not carry this run's code: print
+`⚠️ code push rejected — {reason}; push the branch yourself`, also in the final summary.
 
 **After the documentation phase returns, in docs repo mode** (`CONTEXT.docs_repo.managed`), run
 these marks only once that unit's 3d-3 checkpoint is written, so a docs phase retried after a 3e

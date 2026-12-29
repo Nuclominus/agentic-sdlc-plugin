@@ -2524,3 +2524,83 @@ test("a gate on a scope-skipped phase says so", () => {
   assert.ok(gate.includes("⏭️ Phase {N}/{total}: {phase} → skipped ({after_phase} was skipped by the scope check)"));
   assert.match(agentText("document-writer"), /`\.checkpoint\/security\.json`[^]*`skipped`[^]*even if[^]*04-security\.md/);
 });
+
+const writerSteps = () => between(agentText("document-writer"), "## Steps", "## Docs repo mode");
+const documentationPrompt = () => between(orchestratorText(), "### documentation\n", "**After the documentation phase returns");
+const pushCheckBlock = () => documentationPrompt().split("\n\n").find((block) => block.startsWith("{IF CONTEXT.scope is not null:}\n"));
+
+test("an open pull request is updated outside docs repo mode, never opened twice", () => {
+  const steps = writerSteps();
+  assert.ok(steps.includes("gh pr view <branch> --json state,url,body"));
+  for (const re of [/gh pr edit <branch> --body-file/, /gh pr comment <branch> --body-file/]) assert.match(steps, re);
+  const open = between(steps, "**`state` is `OPEN`**", "**Any other state");
+  assert.match(open, /git push origin <branch>/);
+  assert.match(open, /never the base branch, never with force/);
+  assert.match(open, /push\s+is rejected[^]*edit nothing[^]*`PUSH_REJECTED: <reason>`/);
+  assert.match(open, /`## Update: <slug>`/);
+  assert.match(open, /keep the rest of the description/i);
+  assert.match(open, /Unless a comment headed `## Run <slug>` already exists/);
+  assert.ok(open.indexOf("git push origin") < open.indexOf("gh pr edit"));
+  assert.match(steps.slice(steps.indexOf("**Any other state")), /gh pr create/);
+  assert.match(documentationPrompt(), /update[^]{0,60}open/i);
+  assert.match(documentationPrompt(), /05-pr\.md\nWhen a PR is already open[^]*never replace it\s+with the summary alone/);
+});
+
+test("the update command drops only this run's section from a description", () => {
+  const program = /awk '([^']+)'/.exec(writerSteps())[1].replaceAll("<slug>", "add-x");
+  const run = (input) => execFileSync("awk", [program], { input, encoding: "utf8" });
+  const own = "## Update: add-x\r\nold\r\n### Testing\r\nold too\r\n";
+  const before = "Intro\r\n\r\n## Summary\r\ntext\r\n";
+  const after = "## Update: add-x-2\r\nkept\r\n";
+  assert.equal(run(before + own + after), before + after);
+  assert.equal(run(before + after), before + after);
+});
+
+test("the documentation phase commits the run's leftover files by path and leaves the user's alone", () => {
+  const steps = writerSteps();
+  const rule = between(steps, "**Commit the run's leftover files**", "3. **");
+  assert.match(rule, /not in docs repo mode/i);
+  assert.match(rule, /phase reports[^]*names it as created or changed/);
+  assert.match(rule, /git --literal-pathspecs add -- /);
+  assert.match(rule, /git --literal-pathspecs commit -m "<message>" -- /);
+  assert.match(rule, /never `git add -A`/);
+  assert.match(rule, /belongs to the user[^]*never stage, commit or change[^]*`LEFT_UNCOMMITTED`/i);
+  assert.match(rule, /commit fails[^]*push nothing/);
+  assert.ok(steps.indexOf("**Commit the run's leftover files**") < steps.indexOf("git push"));
+  assert.match(agentText("document-writer"), /^LEFT_UNCOMMITTED: /m);
+});
+
+test("the documentation phase repeats the push check after its last commit, only with a scope", () => {
+  const block = pushCheckBlock();
+  assert.ok(block, "a scoped block exists");
+  assert.ok(block.includes('node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" scope "docs/plans/{task_slug}" --push --json'));
+  assert.match(block, /docs repo mode too/);
+  assert.match(block, /after your last commit and immediately before any push/i);
+  assert.match(block, /only when it exits 0 and `push` is exactly `"clear"`/);
+  assert.match(block, /push nothing[^]*edit no PR/);
+  assert.match(block, /^PUSH_BLOCKED: /m);
+  assert.match(block, /^PUSH_BLOCKED_AT: \{path:line\} \{commit\}/m);
+  assert.match(block, /never write the value/i);
+  assert.match(block, /start_head[^]*start_tree[^]*^MIXED_FILES: /m);
+  const unscoped = /PUSH_BLOCKED|MIXED_FILES|--push|_scope\.json|push check/i;
+  assert.doesNotMatch(documentationPrompt().replace(block, ""), unscoped);
+  assert.doesNotMatch(agentText("document-writer"), unscoped);
+  assert.match(agentText("document-writer"), /^tools: \[.*\bBash\b/m);
+});
+
+test("a push blocked inside the documentation phase is asked once, then ends the run", () => {
+  const push = between(orchestratorText(), "**3-gate-push.", "**3-loop. Loop phase");
+  const blocked = push.slice(push.indexOf("returned `PUSH_BLOCKED:"));
+  assert.ok(blocked.length < push.length, "the gate handles PUSH_BLOCKED");
+  assert.match(blocked, /no checkpoint/);
+  assert.match(blocked, /Interactive[^]*first[^]*run this step again/);
+  assert.match(blocked, /Headless, or a second `PUSH_BLOCKED`[^]*Stop here/);
+  assert.match(blocked, /never dispatch `documentation` a third time/i);
+  assert.match(push, /`--answer` fails[^]*do not dispatch/, "an unsaved approval cannot clear the phase's own check");
+});
+
+test("the orchestrator reports a rejected push outside docs repo mode", () => {
+  const after = between(orchestratorText(), "**After the documentation phase returns, in every mode**", "**After the documentation phase returns, in docs repo mode**");
+  for (const line of ["PUSH_REJECTED", "LEFT_UNCOMMITTED", "MIXED_FILES"]) assert.ok(after.includes(line), line);
+  assert.match(after, /final summary/);
+});
