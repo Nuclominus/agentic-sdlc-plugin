@@ -100,8 +100,9 @@ if (!["finish", "seal-stale", "resume-check", "loop", "delta", "scope"].includes
       else if (start) console.log(`scope: baseline ${r.start_tree ?? "—"}`);
       else if (answering) console.log(`scope: ${r.verdict} answered ${r.answer}`);
       else {
+        const secrets = r.secret_matches.length + r.secret_history.length;
         console.log(`scope: ${r.verdict}  files=${r.files ?? "?"} loc=${r.loc ?? "?"}  security=${r.run_security ? "run" : "skip"}` +
-          (r.secret_matches.length ? `  secrets=${r.secret_matches.length}` : "") +
+          (secrets ? `  secrets=${secrets}` : "") +
           (r.action ? `  action=${r.action}` : "") + `  (${r.reason})`);
       }
       for (const w of r.warnings ?? []) console.error(w);

@@ -6,7 +6,7 @@ import { TREE_ID, snapshotTree } from "./loop.mjs";
 
 const DIFF = ["diff", "-z", "--no-abbrev", "--no-renames", "--ignore-submodules=none"];
 // Every option a user's git configuration could change is set here. The raw list names the files of the patch.
-const PATCH = ["--raw", "--patch", "--text", "--unified=0", "--inter-hunk-context=0", "--no-renames", "--no-ext-diff", "--no-textconv",
+const PATCH = ["--raw", "--no-abbrev", "--patch", "--text", "--unified=0", "--inter-hunk-context=0", "--no-renames", "--no-ext-diff", "--no-textconv",
   "--no-color", "--no-color-moved", "--src-prefix=a/", "--dst-prefix=b/", "--submodule=short", "--ignore-submodules=none"];
 const QUOTED = ["-c", "core.quotePath=true"];
 // Full history: git otherwise skips a merged branch whose content the merge dropped.
@@ -228,9 +228,12 @@ function unquote(name) {
   return Buffer.from(bytes, "latin1").toString("utf8");
 }
 
-// The added lines that match in `--raw --patch` output. Hunk counts, not prefixes, tell content from headers.
-function addedMatches(out, pattern) {
+// Reads `--raw --patch` output: the added lines that match, and the raw entries. Hunk counts, not prefixes,
+// tell content from headers.
+function readPatch(out, pattern) {
   const found = [];
+  const entries = [];
+  let commit = null;
   let pending = [];
   let path = null;
   let line = 0;
@@ -244,19 +247,21 @@ function addedMatches(out, pattern) {
       if (mark !== "+") removed -= 1;
       if (mark !== "-") {
         const text = row.slice(1);
-        if (mark === "+" && pattern.test(text)) found.push({ path, line, text });
+        if (mark === "+" && pattern.test(text)) found.push({ path, line, text, commit });
         line += 1;
         added -= 1;
       }
       expect(removed >= 0 && added >= 0);
     } else if (row.startsWith("commit ")) {
       expect(!pending.length);
+      commit = row.slice("commit ".length);
     } else if (row.startsWith(":")) {
-      const m = /^:\d+ \d+ \S+ \S+ ([A-Z])\d*\t(.+)$/.exec(row);
+      const m = /^:\d+ (\d+) \S+ (\S+) ([A-Z])\d*\t(.+)$/.exec(row);
       expect(m);
-      const name = unquote(m[2]);
+      const name = unquote(m[4]);
+      entries.push({ path: name, mode: m[1], oid: m[2] });
       // A type change is written as a deletion and a creation.
-      pending.push(...(m[1] === "T" ? [name, name] : [name]));
+      pending.push(...(m[3] === "T" ? [name, name] : [name]));
     } else if (row.startsWith("diff --git ")) {
       expect(pending.length);
       path = pending.shift();
@@ -269,38 +274,93 @@ function addedMatches(out, pattern) {
     }
   }
   expect(!removed && !added && !pending.length);
-  return found;
+  return { found, entries };
+}
+
+function treeFiles(root, tree) {
+  const files = new Map();
+  for (const entry of list(git(root, ["ls-tree", "-r", "-z", "--end-of-options", tree]))) {
+    const [, oid, path] = /^\d+ \S+ ([0-9a-f]+)\t([\s\S]+)$/.exec(entry);
+    files.set(path, oid);
+  }
+  return files;
+}
+
+function indexFiles(root) {
+  return new Map(list(git(root, ["ls-files", "-s", "-z"])).map((entry) => {
+    const [, oid, path] = /^\d+ ([0-9a-f]+) \d\t([\s\S]+)$/.exec(entry);
+    return [path, oid];
+  }));
+}
+
+// Tells whether a version of the repository holds a match's exact line in the same file.
+function lineLookup(root, files, matches) {
+  const paths = [...new Set(matches.map((m) => m.path))].filter((path) => files.has(path));
+  const blobs = readBlobs(root, [...new Set(paths.map((path) => files.get(path)))]);
+  const lines = new Map(paths.map((path) => [path, new Set(blobs.get(files.get(path)).toString("utf8").split("\n"))]));
+  return ({ path, text }) => Boolean(lines.get(path)?.has(text));
 }
 
 /** Added lines that match, over all versions. The `text` of a match is for comparison only and must never be shown. */
-export function scanVersions({ repo, before }, versions, pattern) {
-  return versions.filter((v) => v.entries.length).flatMap(({ revs, ours }) =>
-    addedMatches(git(repo.root, [...QUOTED, "diff", ...PATCH, ...revs(before), ...repo.pathspec]), pattern).filter(ours));
+export function scanVersions({ repo, before, after }, versions, pattern) {
+  const { root, pathspec } = repo;
+  const matches = versions.filter((v) => v.entries.length).flatMap(({ revs, ours }) =>
+    readPatch(git(root, [...QUOTED, "diff", ...PATCH, ...revs(before), ...pathspec]), pattern).found.filter(ours));
+  if (!matches.length) return { matches, offDisk: [] };
+  const onDiskNow = lineLookup(root, treeFiles(root, after), matches);
+  return { matches, offDisk: matches.filter((m) => !onDiskNow(m)) };
 }
 
-/** The same over every commit of the run, since a push publishes what a later commit removed. */
-export function scanCommits({ repo, before }, startHead, pattern) {
+// Content a commit of the run wrote that the word scan cannot read.
+function unreadInCommits(root, entries) {
+  const link = entries.find((e) => e.mode === GITLINK);
+  if (link) return `a commit of this run changed a submodule: ${link.path}`;
+  if (!entries.length) return null;
+  const filtered = filteredPath(root, [...new Set(entries.map((e) => e.path))]);
+  if (filtered) return `a commit of this run holds content behind a git filter: ${filtered}`;
+  const nul = pathWithNul(root, entries.map((e) => ({ path: e.path, oids: [e.oid] })));
+  return nul && `a commit of this run holds binary content: ${nul}`;
+}
+
+/**
+ * The same over every commit of the run, since a push publishes what a later commit removed.
+ * `history` is what no judged version holds any more; `reported` is what scanVersions found.
+ */
+export function scanCommits({ repo, before, after }, startHead, pattern, reported) {
   const { root, pathspec } = repo;
-  if (startHead === null && headCommit(root) === null) return [];
+  const none = { matches: [], offDisk: [], history: [], unread: null };
+  if (startHead === null && headCommit(root) === null) return none;
   if (startHead !== null && !isId(startHead)) throw new Error("the commit at the start of the run is not recorded");
   const range = startHead === null ? "HEAD" : `${startHead}..HEAD`;
-  const found = addedMatches(git(root, [...LOG, "--end-of-options", range, ...pathspec]), pattern);
-  if (!found.length) return found;
+  const { found, entries } = readPatch(git(root, [...LOG, "--end-of-options", range, ...pathspec]), pattern);
 
-  // Work from before the start may be committed during the run, so its lines are not this run's.
-  const paths = new Set(found.map((f) => f.path));
-  const oidOf = new Map();
-  for (const entry of list(git(root, ["ls-tree", "-r", "-z", "--end-of-options", before]))) {
-    const [, type, oid, path] = /^\d+ (\S+) ([0-9a-f]+)\t([\s\S]+)$/.exec(entry);
-    if (type === "blob" && paths.has(path)) oidOf.set(path, oid);
-  }
-  const blobs = readBlobs(root, [...new Set(oidOf.values())]);
-  const old = new Map([...oidOf].map(([path, oid]) => [path, new Set(blobs.get(oid).toString("utf8").split("\n"))]));
-  return found.filter(({ path, text }) => !old.get(path)?.has(text));
+  if (!entries.length) return none;
+
+  // Work from before the start may be committed during the run, so its content is not this run's.
+  const old = treeFiles(root, before);
+  const written = entries.filter((e) => !/^0+$/.test(e.oid) && old.get(e.path) !== e.oid);
+  const unread = unreadInCommits(root, written);
+  const wasThere = lineLookup(root, old, found);
+  const ours = found.filter((m) => !wasThere(m));
+  if (!ours.length) return { ...none, unread };
+
+  const [disk, ...others] = [treeFiles(root, after), treeFiles(root, "HEAD"), indexFiles(root)].map((files) => lineLookup(root, files, ours));
+  const kept = (m) => disk(m) || others.some((holds) => holds(m));
+  // A line that moved is already listed where it is now.
+  const listed = (m) => reported.some((r) => r.path === m.path && r.text === m.text);
+  const matches = ours.filter((m) => kept(m) && !listed(m));
+  return { matches, offDisk: matches.filter((m) => !disk(m)), history: ours.filter((m) => !kept(m)), unread };
 }
+
+const byPlace = (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : a.line - b.line);
 
 /** Sorted, distinct `path:line` of the matches, without their text. */
 export function matchPlaces(matches) {
-  const places = new Map(matches.map(({ path, line }) => [`${path}:${line}`, { path, line }]));
-  return [...places].sort(([, a], [, b]) => (a.path < b.path ? -1 : a.path > b.path ? 1 : a.line - b.line)).map(([place]) => place);
+  return [...new Set([...matches].sort(byPlace).map(({ path, line }) => `${path}:${line}`))];
+}
+
+/** The same with the commit that added each line. */
+export function matchCommits(matches) {
+  const places = new Map([...matches].sort(byPlace).map(({ path, line, commit }) => [`${commit} ${path}:${line}`, { at: `${path}:${line}`, commit }]));
+  return [...places.values()];
 }

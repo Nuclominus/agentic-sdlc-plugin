@@ -2430,16 +2430,36 @@ test("the scope command alone decides the skip: no self-reported secret check is
   assert.match(between(scope, "1. **`run_security: false`**", "2. **`action: \"ask\"`**"), /do NOT dispatch/);
 });
 
-test("security receives the matches, and the commits it cannot read, never a value", () => {
+test("security receives the places and commits of secret words, capped, never a value", () => {
   const text = orchestratorText();
   const scope = between(text, "**3-gate-scope.", "**Under `plan.policy.security.mode: loop`**");
-  assert.match(scope, /git log --full-history --format=%h "\{start_head\}\.\.HEAD" -- ':\(top,literal\)\{path\}'/);
+  assert.doesNotMatch(text, /secret_commits|git log --full-history/);
   assert.match(scope, /never\s+quote a matched value/i);
   assert.match(scope, /`sensitive_files`\s+can be empty/);
+  assert.match(scope, /at most the first 20 entries/);
   const trailer = between(text, "=== PER-CALL CONTEXT ===\n\ntask_slug", "handoff_write_workaround");
-  for (const key of ["sensitive_files", "secret_matches", "secret_commits"]) assert.match(trailer, new RegExp(`^${key}: `, "m"));
+  for (const key of ["sensitive_files", "secret_matches", "secret_off_disk", "secret_history"]) {
+    assert.match(trailer, new RegExp(`^${key}: .*total`, "m"));
+  }
+  assert.match(trailer, /^scope_record: docs\/plans\/\{task_slug\}\/\.checkpoint\/_scope\.json/m);
+});
+
+test("security reports every secret left in an undone commit, and nobody rewrites history", () => {
+  const text = orchestratorText();
   const prompt = between(text, "### security\n", "### remediation");
-  assert.match(prompt, /secret_matches[^]*secret_commits[^]*High[^]*never the value/);
+  assert.match(prompt, /EVERY secret_history\s+entry/);
+  assert.match(prompt, /one High finding/);
+  assert.match(prompt, /do not search the file/i);
+  assert.match(prompt, /path, line and commit/);
+  assert.match(prompt, /rotated/);
+  assert.match(prompt, /user's\s+decision/);
+  assert.match(prompt, /secret_off_disk[^]*cannot clear it[^]*one High finding/);
+  assert.match(prompt, /never\s+write\s+the\s+value/i);
+  assert.match(prompt, /scope_record/);
+  const fix = between(text, "### remediation\n", "### documentation");
+  assert.match(fix, /git show \{commit\}/);
+  assert.match(fix, /never rewrite history/i);
+  assert.match(fix, /never\s+write\s+the\s+value/i);
 });
 
 test("development_direct commits its own edits in every dispatch, by path", () => {

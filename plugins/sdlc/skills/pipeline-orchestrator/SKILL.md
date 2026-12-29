@@ -672,16 +672,11 @@ print `WARN: scope check failed — running {phase}` and dispatch. Print each `w
    {phase}.`, write no checkpoint for the phase, set `aborted_at_phase` to it, leave `cap_status`
    alone, dispatch nothing more and go to Step 5.
 4. **Everything else**, `action: "continue"` included → print `🔎 Scope check: {verdict} — {reason}` and
-   dispatch per 3a–3e, with `sensitive_files` and `secret_matches` in the trailer (3b-1), each only
-   when not empty. Give the command's `reason` as it is: a `sensitive` verdict can come from a secret
-   word alone, so `sensitive_files` can be empty. `secret_matches` are `path:line`, and a line may exist
-   only in a commit of this run. The security agent cannot read git history, so for each distinct path
-   in them also run the command below (`start_head` is in `.checkpoint/_scope.json`; when it is null,
-   use `HEAD` as the range) and pass the hashes as `secret_commits`. Never open those lines yourself
-   and never quote a matched value in a prompt, print or report.
-   ```bash
-   git log --full-history --format=%h "{start_head}..HEAD" -- ':(top,literal){path}'
-   ```
+   dispatch per 3a–3e. Copy `sensitive_files`, `secret_matches`, `secret_off_disk` and `secret_history`
+   from the output into the trailer (3b-1), each only when not empty: at most the first 20 entries, as
+   JSON, plus the total. `sensitive_files` can be empty on a `sensitive` verdict, because a secret word
+   alone causes one. Never open the listed lines or commits yourself, and never quote a matched value
+   in a prompt, print or report.
 
 A headless run never asks: the command reads `SDLC_NONINTERACTIVE` itself and returns `abort` in place
 of `ask`.
@@ -991,11 +986,12 @@ availability_flags:
   {csv of CONTEXT.{plugin}_unavailable=true flags, or "all dependencies available"}
 {IF the phase is not business_analysis:}
 spec_file: {CONTEXT.spec_file}
-{IF 3-gate-scope returned a non-empty sensitive_files for this phase:}
-sensitive_files: {the list, comma-separated}
-{IF 3-gate-scope returned a non-empty secret_matches for this phase:}
-secret_matches: {the path:line list, comma-separated}
-secret_commits: {per path, the hashes 3-gate-scope item 4 found — omit the key when none}
+{IF 3-gate-scope returned them for this phase — each line only when its list is not empty:}
+sensitive_files: {JSON array of at most 20 entries} (total {N})
+secret_matches: {JSON array of at most 20 entries} (total {N})
+secret_off_disk: {JSON array of at most 20 entries} (total {N})
+secret_history: {JSON array of at most 20 entries} (total {N})
+scope_record: docs/plans/{task_slug}/.checkpoint/_scope.json {with any line above}
 {IF loop phase (3-loop):}
 loop_round: {round}/{max_rounds}
 {IF 3-delta returned them (review round 2+):}
@@ -2454,11 +2450,19 @@ ITERATIONS_USED and STATUS lines are read by 3d-2 — emit them verbatim, with e
 Review the changes described in: docs/plans/{task_slug}/02-development.md
 Read the actual changed files via the file system. When sensitive_files or
 secret_matches is set below, start there; the review still covers the whole change.
-Each secret_matches entry is a path:line where this run added a secret word. The line may have
-moved or be gone from disk, so search the file for it. If you cannot find it, it is in one of
-the secret_commits, or only staged when none is listed: report a High finding that names the path, line and hashes, and prescribe
-that the developer inspects it with `git show` and, if it is a real credential, removes it from
-the run's unpushed commits and tells the user to rotate it. Report file and line only, never the value.
+When a list's total is above the entries shown, Read scope_record: the last item of its
+`checks` array holds every entry.
+- secret_matches: each path:line is a line this run added that contains a secret word. Read
+  that line on disk and judge it.
+- secret_off_disk: at each path:line, HEAD or the staged version of the file holds a line that
+  the file on disk does not. The disk line cannot clear it. Raise one High finding for each,
+  naming path and line.
+- secret_history: this run committed these lines and later removed them. Raise one High finding
+  for EVERY secret_history entry, naming its path, line and commit. Do not search the file for it.
+In each finding from the last two lists, write: the developer inspects the named commit (for
+secret_off_disk, HEAD and the staged version); a real secret that was pushed must be rotated;
+removing it from the branch history is the user's decision, and agents never rewrite history.
+Never write the value anywhere: path, line and commit only.
 
 Security-guidance plugin active this session: {CONTEXT.security_guidance_available ?? false}
 
@@ -2519,6 +2523,12 @@ specified. Do NOT re-litigate the analysis, do NOT fix findings below that sever
 do NOT make unrelated changes: this pass runs after the main review loop closed, so keep
 to what the reports prescribe — whatever review your change still gets is scoped to exactly this
 diff. Keep the diff minimal and auditable.
+
+For a finding about a secret in a commit, inspect it with `git show {commit}`; for one in HEAD
+or the staged version, use `git show "HEAD:{path}"` and `git show ":{path}"`. Never rewrite history: no
+amend, rebase, reset or force-push. Report whether it is a real secret, with path, line and
+commit, and never write the value. If it is real, add under Blockers that the user must rotate
+it if it was pushed, and decide whether to remove it from the branch history.
 
 If a prescribed remediation is wrong or infeasible, do NOT silently substitute your
 own design — implement what you safely can, and report the disagreement as a blocker.

@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { capAction, readRunPolicyValues, runIdentity } from "./loop.mjs";
 import { loadCheckpoints } from "./reentry.mjs";
-import { blindSpot, matchPlaces, measureChange, readVersions, scanCommits, scanVersions, takeBaseline } from "./scope-measure.mjs";
+import { blindSpot, matchCommits, matchPlaces, measureChange, readVersions, scanCommits, scanVersions, takeBaseline } from "./scope-measure.mjs";
 import { SECRET_WORDS } from "../resolve/skiprules.mjs";
 
 export const SCOPE_FILE = "_scope.json";
@@ -121,7 +121,7 @@ export function checkScope({ checkpointDir, cwd = process.cwd(), headless = fals
   const judge = (list) => judgeScope({ files: list, limits, sensitive });
   const judged = judge(files);
   const warnings = problem ? [`WARN: scope not judged — ${problem}; security will run`] : [];
-  let secret_matches = [];
+  let secrets = { secret_matches: [], secret_off_disk: [], secret_history: [] };
 
   if (!files) judged.reason = why;
   else {
@@ -129,15 +129,21 @@ export function checkScope({ checkpointDir, cwd = process.cwd(), headless = fals
       () => readVersions(change, { files, startHead: state.start_head }));
     const words = new RegExp(SECRET_WORDS, "i");
     const inVersions = versions.failed ? versions : attempt("scan the added lines for secret words", () => scanVersions(change, versions.value, words));
-    const inCommits = attempt("scan the commits of this run for secret words", () => scanCommits(change, state.start_head, words));
-    const scanFailed = inVersions.failed ?? inCommits.failed;
-    secret_matches = matchPlaces([...inVersions.value ?? [], ...inCommits.value ?? []]);
+    const inCommits = attempt("scan the commits of this run for secret words",
+      () => scanCommits(change, state.start_head, words, inVersions.value?.matches ?? []));
+    const scanFailed = inVersions.failed ?? inCommits.failed ?? inCommits.value.unread;
+    secrets = {
+      secret_matches: matchPlaces([...inVersions.value?.matches ?? [], ...inCommits.value?.matches ?? []]),
+      secret_off_disk: matchPlaces([...inVersions.value?.offDisk ?? [], ...inCommits.value?.offDisk ?? []]),
+      secret_history: matchCommits(inCommits.value?.history ?? []),
+    };
+    const found = secrets.secret_matches.length + secrets.secret_history.length;
     if (judged.verdict === "within") {
       const blind = versions.failed ? versions : attempt("confirm that the whole change was measured (a submodule may be unreadable)",
         () => blindSpot(change, versions.value, judge));
       const doubt = blind.failed ?? blind.value ?? scanFailed;
       if (doubt) Object.assign(judged, { verdict: "unknown", reason: doubt });
-      else if (secret_matches.length) Object.assign(judged, { verdict: "sensitive", reason: `${secret_matches.length} added line(s) with a secret word` });
+      else if (found) Object.assign(judged, { verdict: "sensitive", reason: `${found} added line(s) with a secret word` });
     } else if (scanFailed) {
       warnings.push(`WARN: added lines not scanned for secret words — ${scanFailed}; security will run`);
     }
@@ -146,7 +152,7 @@ export function checkScope({ checkpointDir, cwd = process.cwd(), headless = fals
 
   const { verdict, loc, sensitive_files, reason } = judged;
   const action = verdict === "oversize" ? capAction(readRunPolicyValues(checkpointDir).values.global.on_cap, headless) : null;
-  const result = { verdict, action, files: judged.files, loc, sensitive_files, secret_matches };
+  const result = { verdict, action, files: judged.files, loc, sensitive_files, ...secrets };
   const at = new Date(now).toISOString().replace(/\.\d{3}Z$/, "Z");
   if (state.run !== null) writeState(checkpointDir, { ...state, checks: [...state.checks, { at, ...result }] });
   return { ...result, run_security: verdict !== "within", reason, warnings };

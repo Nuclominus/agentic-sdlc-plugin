@@ -119,7 +119,7 @@ scenario("committed, uncommitted and untracked changes after the start all count
   assert.equal(w.git("status", "--porcelain"), status);
   assert.deepEqual(readdirSync(w.checkpointDir).sort(), ["_run.json", "_scope.json"]);
   const [saved] = w.state().checks;
-  assert.deepEqual(Object.keys(saved).sort(), ["action", "at", "files", "loc", "secret_matches", "sensitive_files", "verdict"]);
+  assert.deepEqual(Object.keys(saved).sort(), ["action", "at", "files", "loc", "secret_history", "secret_matches", "secret_off_disk", "sensitive_files", "verdict"]);
 });
 
 scenario("deleting a sensitive file is sensitive", {}, (w) => {
@@ -644,9 +644,11 @@ scenario("a HEAD that no longer resolves is unknown", {}, (w) => {
 // ---------------------------------------------------------------- secret words in added lines
 
 const VALUE = "hunter2-do-not-print";
-const secrets = (w, expected, verdict = "sensitive") => {
+const secrets = (w, expected, verdict = "sensitive", history = []) => {
   const r = w.check();
-  assert.deepEqual([r.verdict, r.run_security, r.secret_matches], [verdict, verdict !== "within", expected], r.reason);
+  assert.deepEqual([r.verdict, r.run_security, r.secret_matches, r.secret_history.map((h) => h.at)],
+    [verdict, verdict !== "within", expected, history], r.reason);
+  for (const h of r.secret_history) assert.match(h.commit, /^[0-9a-f]{40,64}$/);
   return r;
 };
 
@@ -694,7 +696,7 @@ scenario("a secret only in a staged or only in a committed version is found", {}
   w.git("commit", "-qm", "again", "b.txt");
   w.write("b.txt", "one\n");
   w.git("add", "b.txt");
-  secrets(w, ["b.txt:2", "b.txt:3"]);
+  assert.deepEqual(secrets(w, ["b.txt:3"], "sensitive", ["b.txt:2"]).secret_off_disk, ["b.txt:3"]);
 });
 
 scenario("secrets from before the start are ignored, also once committed", {}, (w) => {
@@ -789,6 +791,7 @@ scenario("a scan that fails makes a small change unknown and says so beside othe
 scenario("secret_matches is an empty list when nothing was measured", {}, (w) => {
   assert.deepEqual(w.check().secret_matches, []);
   assert.deepEqual(w.state().checks[0].secret_matches, []);
+  assert.deepEqual([w.check().secret_history, w.check().secret_off_disk], [[], []]);
 });
 
 // ---------------------------------------------------------------- every commit of the run
@@ -807,7 +810,11 @@ scenario("a secret committed, then removed by a later commit, is sensitive", {},
   const r = w.cli(["x", "--json"]);
   const out = JSON.parse(r.stdout);
   assert.deepEqual([out.verdict, out.run_security, out.files, out.sensitive_files], ["sensitive", true, 2, []], out.reason);
-  assert.deepEqual(out.secret_matches, ["b.txt:3", "odd \"Привіт\"\n\t+++ b.kt:2"]);
+  assert.deepEqual(out.secret_matches, []);
+  const added = w.git("rev-parse", "HEAD~1").trim();
+  assert.deepEqual(out.secret_history, [{ at: "b.txt:3", commit: added }, { at: "odd \"Привіт\"\n\t+++ b.kt:2", commit: added }]);
+  assert.deepEqual(w.state().checks[0].secret_history, out.secret_history);
+  assert.match(out.reason, /\b2\b/);
   assert.ok(!`${r.stdout}${r.stderr}${JSON.stringify(w.state())}`.includes(VALUE));
 });
 
@@ -821,7 +828,7 @@ scenario("a secret on a merged branch, or written by the merge itself, is sensit
   small(w);
   commit(w, "main work", "a.txt");
   w.git("merge", "-q", "-s", "ours", "-m", "drop side", "side");
-  secrets(w, ["side.txt:2"]);
+  secrets(w, [], "sensitive", ["side.txt:2"]);
   w.git("checkout", "-qb", "other");
   w.write("other.txt", "1\n");
   commit(w, "other", "other.txt");
@@ -831,7 +838,7 @@ scenario("a secret on a merged branch, or written by the merge itself, is sensit
   commit(w, "merge with an edit", "b.txt");
   w.write("b.txt", "one\n");
   commit(w, "undo", "b.txt");
-  secrets(w, ["b.txt:4", "side.txt:2"]);
+  secrets(w, [], "sensitive", ["b.txt:4", "side.txt:2"]);
 });
 
 scenario("work dirty before the start and an ordinary run of two commits stay within", {}, (w) => {
@@ -863,7 +870,7 @@ scenario("log configuration does not hide a commit from the scan", {}, (w) => {
   small(w);
   commit(w, "work", "a.txt");
   w.git("merge", "-q", "-s", "ours", "--allow-unrelated-histories", "-m", "join", "island");
-  secrets(w, ["ключ \"a\".txt:1"]);
+  secrets(w, [], "sensitive", ["ключ \"a\".txt:1"]);
 });
 
 scenario("a commit git cannot read is unknown", {}, (w) => {
@@ -892,5 +899,83 @@ scenario("without a commit at the start, every commit is scanned", {}, (w) => {
   commit(w, "first", "a.txt", "b.txt");
   w.write("b.txt", "one\n");
   commit(w, "second", "b.txt");
-  secrets(w, ["b.txt:2"], "unknown");
+  secrets(w, [], "unknown", ["b.txt:2"]);
+});
+
+scenario("a key replaced on its own line stays in the history list, apart from the harmless line now there", {}, (w) => {
+  w.start();
+  w.write("a.kt", `one\nval password = "${VALUE}"\n`);
+  commit(w, "key", "a.kt");
+  const added = w.git("rev-parse", "HEAD").trim();
+  w.write("a.kt", "one\nval password = env()\n");
+  commit(w, "lookup", "a.kt");
+  const r = secrets(w, ["a.kt:2"], "sensitive", ["a.kt:2"]);
+  assert.deepEqual([r.secret_history[0].commit, r.secret_off_disk], [added, []]);
+  assert.match(r.reason, /\b2\b/);
+  assert.ok(!JSON.stringify([r, w.state()]).includes(VALUE));
+});
+
+scenario("a line that only moved is listed once, where it is now", {}, (w) => {
+  w.start();
+  w.write("a.kt", "one\ntoken here\n");
+  commit(w, "add", "a.kt");
+  w.write("a.kt", "zero\none\ntwo\ntoken here\n");
+  commit(w, "move", "a.kt");
+  secrets(w, ["a.kt:4"]);
+});
+
+scenario("a key committed or staged, then replaced only on disk, is marked as not on disk", {}, (w) => {
+  w.start();
+  w.write("a.kt", `one\nval password = "${VALUE}"\n`);
+  w.git("add", "a.kt");
+  w.write("a.kt", "one\nval password = env()\n");
+  assert.deepEqual(secrets(w, ["a.kt:2"]).secret_off_disk, ["a.kt:2"]);
+  w.git("commit", "-qm", "key");
+  assert.deepEqual(secrets(w, ["a.kt:2"]).secret_off_disk, ["a.kt:2"]);
+  assert.deepEqual(w.state().checks[1].secret_off_disk, ["a.kt:2"]);
+});
+
+for (const [kind, name, content] of [["UTF-16", "wide.txt", Buffer.from(`password = ${VALUE}\n`, "utf16le")], ["binary", "blob.bin", Buffer.from([1, 0, 2, 10])]]) {
+  scenario(`a ${kind} file committed, then removed by a later commit, is unknown`, {}, (w) => {
+    w.start();
+    small(w);
+    w.write(name, content);
+    commit(w, "add", name);
+    rmSync(join(w.root, name));
+    commit(w, "remove", name);
+    unknown(w, new RegExp(name.replace(".", "\\.")));
+  });
+}
+
+scenario("a binary from before the start, committed unchanged, stays within", {}, (w) => {
+  w.write("blob.bin", Buffer.from([1, 0, 2, 10]));
+  w.start();
+  small(w);
+  commit(w, "earlier binary", "blob.bin", "a.txt");
+  within(w);
+});
+
+scenario("filtered content in an undone commit is unknown", {}, (w) => {
+  w.git("config", "filter.pointer.clean", "git hash-object --stdin");
+  w.write(".gitattributes", "*.so filter=pointer\n");
+  commit(w, "attributes", ".gitattributes");
+  w.start();
+  small(w);
+  w.write("lib.so", "x\n");
+  commit(w, "add", "lib.so");
+  rmSync(join(w.root, "lib.so"));
+  commit(w, "remove", "lib.so");
+  unknown(w, /filter.*lib\.so/);
+});
+
+scenario("a submodule moved and moved back by commits is unknown", {}, (w) => {
+  withSubmodule(w);
+  w.start();
+  small(w);
+  const old = inSub(w, "rev-parse", "HEAD").trim();
+  inSub(w, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "bump");
+  w.git("commit", "-qm", "bump", "lib");
+  inSub(w, "checkout", "-q", old);
+  w.git("commit", "-qm", "back", "lib");
+  unknown(w, /submodule.*lib/);
 });
