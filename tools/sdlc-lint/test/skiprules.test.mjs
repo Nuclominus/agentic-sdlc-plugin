@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -330,4 +330,17 @@ test("the scope-gated text differs from security-lite in its first sentence only
 test("the core sensitive list covers payments, permissions and migrations", () => {
   assert.deepEqual(SCOPE_SENSITIVE_PATHS, ["auth", "password", "crypt", "secret", "token", "jwt", "session", "billing",
     "payment", "purchase", "subscription", "permission", "consent", "migration"]);
+});
+
+test("the development scan prints file, line and keyword, never the value", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sdlc-secret-"));
+  try {
+    writeFileSync(join(dir, "a.txt"), "ok\napi_key = hunter2\n");
+    for (const text of [SECURITY_LITE_INJECTION, SCOPE_GATED_INJECTION]) {
+      const cmd = /^ {2}(.*) -- <changed files>$/m.exec(text)[1];
+      const { stdout } = spawnSync("sh", ["-c", `${cmd} -- a.txt`], { cwd: dir, encoding: "utf8" });
+      assert.equal(stdout, "a.txt:2:api_key\n");
+      assert.match(text, /Never write a matched value anywhere: file and line only\./);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -186,9 +186,9 @@ export const SECRET_WORDS = "aws[_-]?access|api[_-]?key|secret|password|bearer|t
 
 export const SECURITY_LITE_INJECTION = `SECURITY-LITE MODE: this run skipped the dedicated security phase. Before
 returning your compact summary, run:
-  rg -n -i '${SECRET_WORDS}' -- <changed files>
+  grep -HnoiE '${SECRET_WORDS}' -- <changed files>
 Report any matches in your compact summary under a \`SECRET-LEAK CHECK:\` line
-(value: "clean" or "found: <count> — see N-development.md").`;
+(value: "clean" or "found: <count> — see N-development.md"). Never write a matched value anywhere: file and line only.`;
 
 export const SCOPE_GATED_INJECTION = SECURITY_LITE_INJECTION.replace("this run skipped the", "this run may skip the");
 
