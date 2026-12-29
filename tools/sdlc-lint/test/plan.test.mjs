@@ -2528,52 +2528,46 @@ test("a gate on a scope-skipped phase says so", () => {
 const writerSteps = () => between(agentText("document-writer"), "## Steps", "## Docs repo mode");
 const documentationPrompt = () => between(orchestratorText(), "### documentation\n", "**After the documentation phase returns");
 const pushCheckBlock = () => documentationPrompt().split("\n\n").find((block) => block.startsWith("{IF CONTEXT.scope is not null:}\n"));
+const runCli = (rest) => `node "\${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" ${rest}`;
+
+test("the writer finds the pull request without a selector and stops on any other lookup failure", () => {
+  const steps = writerSteps();
+  assert.match(steps, /gh pr view --json state,url,body\S* > "docs\/plans\/\{task_slug\}\/05-pr\.json"/);
+  assert.match(steps, /"no pull requests found"[^]*means there is no PR[^]*any other failure[^]*stop/i);
+  assert.ok(steps.indexOf("gh pr view --json state,url,body") < steps.indexOf("push-branch"));
+  assert.doesNotMatch(steps, /gh pr (view|edit|comment) <branch>/);
+});
+
+test("git and text mechanics are commands: the writer only passes files and reads the answer", () => {
+  const steps = writerSteps();
+  const calls = ["leftovers \"docs/plans/{task_slug}\" --start", "leftovers \"docs/plans/{task_slug}\" --commit --json", "push-branch \"docs/plans/{task_slug}\" --json", "pr-body \"docs/plans/{task_slug}\" --json"];
+  const at = calls.map((c) => { assert.ok(steps.includes(runCli(c)), c); return steps.indexOf(c); });
+  assert.deepEqual([...at].sort((x, y) => x - y), at);
+  assert.ok(at[0] < steps.indexOf("\n1. **"), "the first call precedes every edit");
+  assert.doesNotMatch(steps, /git (add|commit|push|status|-c|--literal)|\bawk\b/);
+  for (const file of ["05-paths.txt", "05-message.txt", "05-section.md"]) assert.ok(steps.includes(file), file);
+  assert.match(steps, /names as created, changed, renamed or deleted/);
+  assert.match(steps, /not in docs repo mode/i);
+  assert.match(steps, /copy[^]*`lines`[^]*whatever happens later/i);
+});
 
 test("an open pull request is updated outside docs repo mode, never opened twice", () => {
   const steps = writerSteps();
-  assert.ok(steps.includes("gh pr view <branch> --json state,url,body"));
-  for (const re of [/gh pr edit <branch> --body-file/, /gh pr comment <branch> --body-file/]) assert.match(steps, re);
-  const open = between(steps, "**`state` is `OPEN`**", "**Any other state");
-  assert.match(open, /git push origin <branch>/);
-  assert.match(open, /never the base branch, never with force/);
-  assert.match(open, /push\s+is rejected[^]*edit nothing[^]*`PUSH_REJECTED: <reason>`/);
-  assert.match(open, /`## Update: <slug>`/);
-  assert.match(open, /keep the rest of the description/i);
+  const open = between(steps, "**`state` is `OPEN`**", "**Otherwise");
+  assert.match(open, /gh pr edit <url> --body-file/);
+  assert.match(open, /gh pr comment <url> --body-file/);
   assert.match(open, /Unless a comment headed `## Run <slug>` already exists/);
-  assert.ok(open.indexOf("git push origin") < open.indexOf("gh pr edit"));
-  assert.match(steps.slice(steps.indexOf("**Any other state")), /gh pr create/);
+  assert.match(open, /fails[^]*`FAILURE_REASON: PR text not updated: <reason>`[^]*go on/);
+  assert.match(steps, /exits non-zero, edit, comment on or create nothing[^]*`PUSH_REJECTED: <error>`/);
+  assert.match(steps.slice(steps.indexOf("**Otherwise")), /gh pr create/);
   assert.match(documentationPrompt(), /update[^]{0,60}open/i);
   assert.match(documentationPrompt(), /05-pr\.md\nWhen a PR is already open[^]*never replace it\s+with the summary alone/);
-});
-
-test("the update command drops only this run's section from a description", () => {
-  const program = /awk '([^']+)'/.exec(writerSteps())[1].replaceAll("<slug>", "add-x");
-  const run = (input) => execFileSync("awk", [program], { input, encoding: "utf8" });
-  const own = "## Update: add-x\r\nold\r\n### Testing\r\nold too\r\n";
-  const before = "Intro\r\n\r\n## Summary\r\ntext\r\n";
-  const after = "## Update: add-x-2\r\nkept\r\n";
-  assert.equal(run(before + own + after), before + after);
-  assert.equal(run(before + after), before + after);
-});
-
-test("the documentation phase commits the run's leftover files by path and leaves the user's alone", () => {
-  const steps = writerSteps();
-  const rule = between(steps, "**Commit the run's leftover files**", "3. **");
-  assert.match(rule, /not in docs repo mode/i);
-  assert.match(rule, /phase report[^]*names it as created or changed/);
-  assert.match(rule, /git --literal-pathspecs add -- /);
-  assert.match(rule, /git --literal-pathspecs commit -m "<message>" -- /);
-  assert.match(rule, /never `git add -A`/);
-  assert.match(rule, /belongs to the user[^]*never stage, commit or change[^]*`LEFT_UNCOMMITTED`/i);
-  assert.match(rule, /commit fails[^]*push nothing/);
-  assert.ok(steps.indexOf("**Commit the run's leftover files**") < steps.indexOf("git push"));
-  assert.match(agentText("document-writer"), /^LEFT_UNCOMMITTED: /m);
 });
 
 test("the documentation phase repeats the push check after its last commit, only with a scope", () => {
   const block = pushCheckBlock();
   assert.ok(block, "a scoped block exists");
-  assert.ok(block.includes('node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" scope "docs/plans/{task_slug}" --push --json'));
+  assert.ok(block.includes(runCli('scope "docs/plans/{task_slug}" --push --json')));
   assert.match(block, /docs repo mode too/);
   assert.match(block, /after your last commit and immediately before any push/i);
   assert.match(block, /only when it exits 0 and `push` is exactly `"clear"`/);
@@ -2581,10 +2575,11 @@ test("the documentation phase repeats the push check after its last commit, only
   assert.match(block, /^PUSH_BLOCKED: /m);
   assert.match(block, /^PUSH_BLOCKED_AT: \{path:line\} \{commit\}/m);
   assert.match(block, /never write the value/i);
-  assert.match(block, /start_head[^]*start_tree[^]*^MIXED_FILES: /m);
-  const unscoped = /PUSH_BLOCKED|MIXED_FILES|--push|_scope\.json|push check/i;
+  assert.match(block, /still return[^]*`lines`/i, "a blocked return keeps the file lists");
+  const unscoped = /PUSH_BLOCKED|--push\b|_scope\.json|push check/i;
   assert.doesNotMatch(documentationPrompt().replace(block, ""), unscoped);
   assert.doesNotMatch(agentText("document-writer"), unscoped);
+  assert.doesNotMatch(documentationPrompt(), /git diff/);
   assert.match(agentText("document-writer"), /^tools: \[.*\bBash\b/m);
 });
 
@@ -2601,22 +2596,7 @@ test("a push blocked inside the documentation phase is asked once, then ends the
 
 test("the orchestrator reports a rejected push outside docs repo mode", () => {
   const after = between(orchestratorText(), "**After the documentation phase returns, in every mode**", "**After the documentation phase returns, in docs repo mode**");
-  for (const line of ["PUSH_REJECTED", "LEFT_UNCOMMITTED", "MIXED_FILES"]) assert.ok(after.includes(line), line);
+  for (const line of ["PUSH_REJECTED", "COMMITTED", "LEFT_UNCOMMITTED", "MIXED_FILES", "LEFTOVERS_WARNING"]) assert.ok(after.includes(`\`${line}`), line);
+  assert.match(after, /also after a `PUSH_BLOCKED` return/);
   assert.match(after, /final summary/);
-});
-
-test("the documentation phase commits the files it wrote itself, unless they already held other changes", () => {
-  const steps = writerSteps();
-  const status = "git -c core.quotePath=false status --porcelain -uall";
-  const first = steps.slice(0, steps.indexOf("\n1. **"));
-  assert.ok(first.includes(status), "the state before its own edits is read first");
-  assert.match(first, /before you invoke a skill or edit a file/);
-  assert.match(first, /not in docs repo mode/i);
-  const rule = between(steps, "**Commit the run's leftover files**", "3. **");
-  assert.ok(rule.includes(status));
-  assert.match(rule, /after your last edit/i);
-  assert.match(rule, /ignore everything\s+under\s+`docs\/plans\/` and `\.sdlc\/`/);
-  assert.match(rule, /You created or edited it in this phase[^]*not in your first list[^]*the run's/);
-  assert.match(rule, /in your first list[^]*you edited it too[^]*do not commit it[^]*`LEFT_UNCOMMITTED`[^]*reason/i);
-  assert.match(agentText("document-writer"), /^LEFT_UNCOMMITTED: .*already had uncommitted changes/m);
 });

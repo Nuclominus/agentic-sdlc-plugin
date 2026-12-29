@@ -13,6 +13,7 @@ import { sealStale } from "./seal.mjs";
 import { resumePreflight } from "./reentry.mjs";
 import { recordRound, recordAnswer, prepareDelta } from "./loop.mjs";
 import { startScope, checkScope, answerScope, secretHistory, checkPush, answerPush } from "./scope.mjs";
+import { startLeftovers, commitLeftovers, pushBranch, writePrBody } from "./publish.mjs";
 
 const args = process.argv.slice(2);
 const cmd = args[0];
@@ -32,6 +33,9 @@ function usage() {
   console.error("       delta <slug-or-dir> --phase <name> --report <path> [--pass <label> | --from <phase>] [--json]");
   console.error("       scope <slug-or-dir> [--start | --answer continue|stop] [--json]");
   console.error("       scope <slug-or-dir> --history | --push [--answer push|stop] [--json]");
+  console.error("       leftovers <run-dir> --start | --commit [--json]   (--commit reads 05-paths.txt and 05-message.txt from the run dir)");
+  console.error("       push-branch <run-dir> [--json]   (reads 05-pr.json from the run dir when it is there)");
+  console.error("       pr-body <run-dir> [--json]   (merges 05-section.md into the body of 05-pr.json and writes 05-pr.md)");
   return 2;
 }
 function isHeadless() {
@@ -47,7 +51,7 @@ function runDirOf(target) {
   return existsSync(join(direct, ".checkpoint")) ? direct : join(root, "docs", "plans", target);
 }
 
-if (!["finish", "seal-stale", "resume-check", "loop", "delta", "scope"].includes(cmd)) {
+if (!["finish", "seal-stale", "resume-check", "loop", "delta", "scope", "leftovers", "push-branch", "pr-body"].includes(cmd)) {
   code = usage();
 } else if (cmd === "loop" || cmd === "delta") {
   const target = args[1] && !args[1].startsWith("--") ? args[1] : null;
@@ -121,6 +125,25 @@ if (!["finish", "seal-stale", "resume-check", "loop", "delta", "scope"].includes
     } catch (e) {
       if (jsonOut) console.log(JSON.stringify({ command: cmd, ok: false, error: e.message }));
       else console.error(`✗ ${cmd}: ${e.message}`);
+      code = 2;
+    }
+  }
+} else if (["leftovers", "push-branch", "pr-body"].includes(cmd)) {
+  const target = args[1] && !args[1].startsWith("--") ? args[1] : null;
+  const flags = args.slice(2).filter((a) => a !== "--json");
+  const flagsOk = cmd === "leftovers" ? flags.length === 1 && ["--start", "--commit"].includes(flags[0]) : !flags.length;
+  if (!target || !flagsOk) {
+    code = usage();
+  } else {
+    const runDir = existsSync(resolve(root, target)) ? resolve(root, target) : runDirOf(target);
+    try {
+      const run = cmd === "push-branch" ? pushBranch : cmd === "pr-body" ? writePrBody : flags[0] === "--start" ? startLeftovers : commitLeftovers;
+      const r = run({ runDir, cwd: root });
+      console.log(jsonOut ? JSON.stringify({ command: cmd, ok: true, ...r }) : (r.lines ?? [`${cmd}: ok`]).join("\n"));
+      for (const w of r.warnings ?? []) console.error(`WARN: ${w}`);
+    } catch (e) {
+      if (jsonOut) console.log(JSON.stringify({ command: cmd, ok: false, error: e.message, ...e.result }));
+      else console.error([`✗ ${cmd}: ${e.message}`, ...e.result?.lines ?? []].join("\n"));
       code = 2;
     }
   }

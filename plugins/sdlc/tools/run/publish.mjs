@@ -1,0 +1,338 @@
+// What the documentation phase does with git and with the pull request's text: commit the files the run
+// left uncommitted, push the branch, merge one section into the description. It never calls `gh`.
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { isAbsolute, join, posix, relative, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
+import { TREE_ID, runIdentity } from "./loop.mjs";
+import { scopeBaseline } from "./scope.mjs";
+import { unattendedEnv } from "../land/git.mjs";
+import { SECRET_WORDS } from "../resolve/skiprules.mjs";
+
+export const LEFTOVERS_FILE = "_leftovers.json";
+const SHOWN = 20;
+
+function run(cwd, args, { input, env } = {}) {
+  const r = spawnSync("git", args, { cwd, input, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: env ? { ...process.env, ...env } : process.env });
+  return { code: r.error ? -1 : r.status ?? -1, out: r.stdout ?? "", err: r.error ? r.error.message : `${r.stderr ?? ""}\n${r.stdout ?? ""}` };
+}
+const list = (out) => out.split("\0").filter(Boolean);
+const nul = (paths) => paths.map((p) => `${p}\0`).join("");
+
+// A hook or a remote can print a credential, and this text reaches reports.
+function why(text) {
+  const secret = new RegExp(SECRET_WORDS, "i");
+  return text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/^hint:/.test(l)).slice(-10)
+    .map((l) => (secret.test(l) ? "[line hidden: it holds a secret word]" : l.replace(/\/\/[^/@\s]+@/g, "//"))).join("; ").slice(0, 1000);
+}
+function must(cwd, args, opts) {
+  const r = run(cwd, args, opts);
+  if (r.code !== 0) throw new Error(`git ${args[0]} failed: ${why(r.err)}`);
+  return r.out;
+}
+const line = (cwd, args) => { const r = run(cwd, args); return r.code === 0 ? r.out.replace(/\r?\n$/, "") || null : null; };
+
+function openRepo(cwd) {
+  const root = line(cwd, ["rev-parse", "--show-toplevel"]);
+  if (!root) throw new Error("not a git working tree");
+  return { root, prefix: line(cwd, ["rev-parse", "--show-prefix"]) ?? "" };
+}
+const onDisk = (path) => { try { lstatSync(path); return true; } catch { return false; } };
+
+// ---------------------------------------------------------------- what is dirty
+
+/** Map of path → { sub, nested, untracked, removed, pair }; `pair` is the other side of a staged rename. */
+function dirtyFiles(root) {
+  const files = new Map();
+  const fields = must(root, ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules=none", "--find-renames"]).split("\0");
+  for (let i = 0; i < fields.length; i++) {
+    const f = fields[i];
+    if (f.startsWith("? ")) {
+      const path = f.slice(2);
+      files.set(path, { ...files.get(path), untracked: true, nested: path.endsWith("/") });
+      continue;
+    }
+    // 1 XY sub mH mI mW hH hI path | 2 … Xscore path NUL origPath | u …
+    const skip = { 1: 8, 2: 9, u: 10 }[f[0]];
+    if (!skip || f[1] !== " ") continue;
+    const parts = f.split(" ");
+    const path = parts.slice(skip).join(" ");
+    const sub = parts[2][0] === "S" ? (parts[2][1] === "C" || parts[1][0] !== "." ? "moved" : "inside") : null;
+    const entry = { sub, removed: parts[1][0] === "D" };
+    if (f[0] === "2") {
+      const from = fields[++i];
+      entry.pair = from;
+      files.set(from, { ...files.get(from), removed: true, pair: path });
+    }
+    files.set(path, { ...files.get(path), ...entry });
+  }
+  return files;
+}
+
+// The push check reads neither directory, so nothing in them may be committed here.
+function neverCommitted(prefix) {
+  const dirs = ["docs/plans", ".sdlc", `${prefix}docs/plans`, `${prefix}.sdlc`];
+  return (path) => dirs.some((d) => path === d || path.startsWith(`${d}/`));
+}
+
+function named(text, { root, prefix, cwd }, dirty) {
+  const byName = new Map([...dirty.keys()].map((p) => [p.normalize("NFC"), p]));
+  const lookup = (p) => byName.get(p.normalize("NFC"));
+  const found = new Set();
+  for (const raw of text.includes("\0") ? text.split("\0") : text.split(/\r?\n/)) {
+    if (!raw) continue;
+    const local = isAbsolute(raw) ? relative(raw.startsWith(`${root}/`) ? root : cwd, raw) : raw;
+    const inProject = posix.normalize(isAbsolute(raw) && raw.startsWith(`${root}/`) ? local : prefix + local);
+    const inRoot = posix.normalize(local);
+    // The project's own file wins: a clean one must not make the root's file of the same name the run's.
+    const hit = lookup(inProject) ?? (onDisk(join(root, inProject)) ? null : lookup(inRoot));
+    if (hit) found.add(hit);
+  }
+  return found;
+}
+
+// ---------------------------------------------------------------- the record of the first call
+
+const recordFile = (runDir) => join(runDir, ".checkpoint", LEFTOVERS_FILE);
+function readRecord(runDir) {
+  const id = runIdentity(join(runDir, ".checkpoint"));
+  try {
+    const doc = JSON.parse(readFileSync(recordFile(runDir), "utf8"));
+    if ((doc.run ?? null) === id && Array.isArray(doc.dirty)) return doc;
+  } catch { /* no record of this run */ }
+  return null;
+}
+function writeRecord(runDir, doc) {
+  mkdirSync(join(runDir, ".checkpoint"), { recursive: true });
+  writeFileSync(`${recordFile(runDir)}.tmp`, JSON.stringify(doc, null, 2) + "\n");
+  renameSync(`${recordFile(runDir)}.tmp`, recordFile(runDir));
+}
+
+/** The state before the writer's first edit. A repeated phase of the same run keeps the first record. */
+export function startLeftovers({ runDir, cwd = process.cwd() }) {
+  const id = runIdentity(join(runDir, ".checkpoint"));
+  const saved = readRecord(runDir);
+  if (id !== null && saved) return { kept: true, dirty: saved.dirty.length };
+  const { root, prefix } = openRepo(cwd);
+  const skip = neverCommitted(prefix);
+  const dirty = [...dirtyFiles(root).keys()].filter((p) => !skip(p));
+  writeRecord(runDir, { run: id, dirty, committed: [], mixed: [] });
+  return { kept: false, dirty: dirty.length };
+}
+
+// ---------------------------------------------------------------- the base branch
+
+function readPr(runDir) {
+  try {
+    const pr = JSON.parse(readFileSync(join(runDir, "05-pr.json"), "utf8"));
+    return pr && typeof pr === "object" ? pr : null;
+  } catch { return null; }
+}
+
+function baseBranch(root, pr) {
+  if (typeof pr?.baseRefName === "string" && pr.baseRefName) return pr.baseRefName;
+  const local = line(root, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
+  if (local) return local.replace(/^refs\/remotes\/origin\//, "");
+  if (!line(root, ["remote", "get-url", "origin"])) return null;
+  const r = spawnSync("git", ["ls-remote", "--symref", "origin", "HEAD"],
+    { cwd: root, encoding: "utf8", timeout: 20000, env: { ...process.env, ...unattendedEnv(root) } });
+  return /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(r.stdout ?? "")?.[1] ?? null;
+}
+
+const currentBranch = (root) => line(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+
+function unfinished(root) {
+  const at = (name) => existsSync(resolve(root, line(root, ["rev-parse", "--git-path", name]) ?? name));
+  if (at("MERGE_HEAD")) return "a merge";
+  if (at("CHERRY_PICK_HEAD")) return "a cherry-pick";
+  if (at("REVERT_HEAD")) return "a revert";
+  return at("rebase-merge") || at("rebase-apply") ? "a rebase" : null;
+}
+
+// ---------------------------------------------------------------- the commit
+
+const COMMITTED_BY_RULE = "docs/plans and .sdlc are never committed";
+const show = (path) => (/[\x00-\x1f\x7f",]/.test(path) ? JSON.stringify(path) : path);
+const some = (paths) => `${paths.slice(0, SHOWN).map(show).join(", ")} (total ${paths.length})`;
+
+function linesOf({ committed, left_uncommitted, mixed, warnings }) {
+  const reasons = new Map();
+  for (const { path, reason } of left_uncommitted) reasons.set(reason, [...reasons.get(reason) ?? [], path]);
+  return [
+    ...(committed.length ? [`COMMITTED: ${some(committed)}`] : []),
+    ...[...reasons].map(([reason, paths]) => `LEFT_UNCOMMITTED: ${some(paths)}: ${reason}`),
+    ...(mixed.length ? [`MIXED_FILES: ${some(mixed)}: committed, but may also hold changes from before the run`] : []),
+    ...warnings.map((w) => `LEFTOVERS_WARNING: ${w}`),
+  ];
+}
+
+// The commit is built in a copy of the index, so a failure leaves the real one untouched and other staged files stay out.
+function commitPaths(root, paths, files, messageFile) {
+  const tmp = mkdtempSync(join(tmpdir(), "sdlc-commit-"));
+  try {
+    const env = { GIT_INDEX_FILE: join(tmp, "index") };
+    const real = resolve(root, must(root, ["rev-parse", "--git-path", "index"]).replace(/\r?\n$/, ""));
+    if (existsSync(real)) copyFileSync(real, env.GIT_INDEX_FILE);
+    must(root, ["read-tree", "--reset", "HEAD"], { env });
+    // Staged as removed yet on disk and not listed as untracked: `git rm --cached` of a file that is now ignored.
+    const untrack = paths.filter((p) => files.get(p).removed && !files.get(p).untracked);
+    const rest = paths.filter((p) => !untrack.includes(p));
+    if (untrack.length) must(root, ["update-index", "--force-remove", "-z", "--stdin"], { env, input: nul(untrack) });
+    if (rest.length) must(root, ["update-index", "--add", "--remove", "--replace", "-z", "--stdin"], { env, input: nul(rest) });
+    if (must(root, ["write-tree"], { env }) === must(root, ["rev-parse", "HEAD^{tree}"])) return [];
+    const r = run(root, ["commit", "-q", "-F", messageFile], { env });
+    if (r.code !== 0) throw new Error(`git commit failed: ${why(r.err)}`);
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+  const committed = list(must(root, ["diff-tree", "-r", "-z", "--no-commit-id", "--name-only", "--no-renames", "HEAD"]));
+  const touched = [...new Set([...paths, ...committed])].map((p) => `:(top,literal)${p}`);
+  run(root, ["reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: nul(touched) });
+  return committed;
+}
+
+function dirtyBeforeRun(runDir, root) {
+  const { start_tree, start_head } = scopeBaseline(join(runDir, ".checkpoint"));
+  if (![start_tree, start_head].every((id) => typeof id === "string" && TREE_ID.test(id))) return new Set();
+  const r = run(root, ["diff", "-z", "--name-only", "--no-renames", "--end-of-options", start_head, start_tree]);
+  return new Set(r.code === 0 ? list(r.out) : []);
+}
+
+/**
+ * Commits the paths the phase reports name (05-paths.txt) and those clean at the first call, and says why each
+ * other dirty file stayed. `committed` and `mixed` add up over every call of the run.
+ */
+export function commitLeftovers({ runDir, cwd = process.cwd() }) {
+  const repo = { ...openRepo(cwd), cwd };
+  const { root } = repo;
+  const read = (name) => {
+    try { return readFileSync(join(runDir, name), "utf8"); } catch { throw new Error(`${name} is missing in the run directory`); }
+  };
+  const record = readRecord(runDir);
+  const first = record && new Set(record.dirty);
+  const skip = neverCommitted(repo.prefix);
+  const warnings = [];
+  const files = dirtyFiles(root);
+  const wanted = named(read("05-paths.txt"), repo, files);
+
+  const reasonFor = (path, entry) => {
+    if (skip(path)) return COMMITTED_BY_RULE;
+    if (entry.nested) return "it is a separate git repository";
+    if (entry.sub === "inside") return "it is a submodule with uncommitted work inside";
+    if (wanted.has(path)) return null;
+    if (entry.sub) return "it is a submodule and no phase report names it";
+    if (!first) return "no phase report names it, and the state before this phase was not recorded";
+    return first.has(path) ? "it already had uncommitted changes before this phase, and no phase report names it" : null;
+  };
+  const chosen = new Set([...files].filter(([path, entry]) => reasonFor(path, entry) === null).map(([path]) => path));
+  for (const path of [...chosen]) {
+    const { pair } = files.get(path);
+    if (pair && !skip(pair)) chosen.add(pair);
+  }
+
+  const finish = (added, failed = false) => {
+    const before = added.length ? dirtyBeforeRun(runDir, root) : new Set();
+    const union = (a, b) => [...new Set([...a ?? [], ...b])].sort();
+    const committed = union(record?.committed, added);
+    const mixed = union(record?.mixed, added.filter((p) => before.has(p)));
+    if (added.length) writeRecord(runDir, { run: runIdentity(join(runDir, ".checkpoint")), dirty: [...files.keys()].filter((p) => !chosen.has(p) && !skip(p)), ...record, committed, mixed });
+    const left_uncommitted = [...added.length ? dirtyFiles(root) : files]
+      .filter(([path]) => !skip(path) || wanted.has(path))
+      .map(([path, entry]) => ({
+        path, reason: chosen.has(path) ? (failed ? "the commit was not made" : "it still differs from the last commit") : reasonFor(path, entry) ?? "it changed during the commit",
+      }));
+    const result = { committed, left_uncommitted, mixed, warnings };
+    return { ...result, lines: linesOf(result) };
+  };
+
+  try {
+    if (!chosen.size) return finish([]);
+    const branch = currentBranch(root);
+    if (!branch) throw new Error("HEAD is detached, so there is no branch to commit to");
+    const doing = unfinished(root);
+    if (doing) throw new Error(`${doing} is in progress`);
+    const base = baseBranch(root, readPr(runDir));
+    if (branch === base) throw new Error(`the current branch '${branch}' is the base branch`);
+    if (!base) warnings.push("the base branch is unknown, so the check against committing to it was skipped");
+    if (!read("05-message.txt").trim()) throw new Error("the commit message in 05-message.txt is empty");
+    return finish(commitPaths(root, [...chosen], files, join(runDir, "05-message.txt")));
+  } catch (e) {
+    e.result = finish([], true);
+    throw e;
+  }
+}
+
+// ---------------------------------------------------------------- the push
+
+function pushTarget(root, branch, pr) {
+  const cfg = (key) => line(root, ["config", "--get", key]);
+  const tracked = cfg(`branch.${branch}.remote`);
+  const upstream = tracked && tracked !== "." ? tracked : null;
+  const own = cfg(`branch.${branch}.pushRemote`);
+  const remote = own ?? cfg("remote.pushDefault") ?? upstream ?? "origin";
+  const known = (line(root, ["remote"]) ?? "").split(/\r?\n/).includes(remote);
+  if (!known && !/[:/\\]/.test(remote)) throw new Error(`no usable remote: '${remote}' is not configured`);
+  const refspec = known ? line(root, ["for-each-ref", "--format=%(push:remoteref)", `refs/heads/${branch}`]) : null;
+  if (refspec) return { remote, ref: refspec };
+  const merge = remote === upstream ? cfg(`branch.${branch}.merge`)?.replace(/^refs\/heads\//, "") : null;
+  // A branch made with `git checkout -b x origin/main` tracks its start point: that is no push target.
+  const follows = merge && (own || ["upstream", "tracking"].includes(cfg("push.default")) || (pr?.state === "OPEN" && pr.headRefName === merge));
+  return { remote, ref: `refs/heads/${follows ? merge : branch}` };
+}
+
+/** Pushes the current branch to its push target, never with force and never to the base branch. */
+export function pushBranch({ runDir, cwd = process.cwd() }) {
+  const { root } = openRepo(cwd);
+  const branch = currentBranch(root);
+  if (!branch) throw new Error("HEAD is detached, so there is no branch to push");
+  const pr = readPr(runDir);
+  const { remote, ref } = pushTarget(root, branch, pr);
+  const target = ref.replace(/^refs\/heads\//, "");
+  const base = baseBranch(root, pr);
+  const url = (name) => line(root, ["remote", "get-url", "--push", name]) ?? name;
+  const elsewhere = remote !== "origin" && line(root, ["remote", "get-url", "origin"]) && url(remote) !== url("origin");
+  if (target === base && !elsewhere) throw new Error(`the push target '${target}' is the base branch`);
+  if (pr?.state === "OPEN" && pr.headRefName && pr.headRefName !== target) {
+    throw new Error(`the open pull request is for '${pr.headRefName}', but this branch pushes to '${target}'`);
+  }
+  const r = run(root, ["push", remote, `refs/heads/${branch}:${ref}`], { env: unattendedEnv(root) });
+  if (r.code !== 0) throw new Error(`git push failed: ${why(r.err)}`);
+  return { remote: remote.replace(/\/\/[^/@\s]+@/, "//"), branch, target, warnings: base ? [] : ["the base branch is unknown, so the check against pushing to it was skipped"] };
+}
+
+// ---------------------------------------------------------------- the pull request's text
+
+const count = (text, part) => text.split(part).length - 1;
+
+/** `body` with this run's section between its two markers. Every other byte stays as it was. */
+export function mergeBody({ body, slug, section }) {
+  const refuse = (reason) => { throw new Error(`PR text not updated: ${reason}`); };
+  const text = body ?? "";
+  const start = `<!-- sdlc:update:${slug}:start -->`;
+  const end = `<!-- sdlc:update:${slug}:end -->`;
+  const heading = `## Update: ${slug}`;
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  let own = section.replace(/\r\n/g, "\n").trim();
+  if (own === heading || own.startsWith(`${heading}\n`)) own = own.slice(heading.length).trim();
+  if (!own) refuse("the new section is empty");
+  if (own.includes(start) || own.includes(end)) refuse("the new section holds this run's marker comments");
+  const block = [start, heading, "", ...own.split("\n"), end].join(eol);
+  const [starts, ends] = [count(text, start), count(text, end)];
+  if (!starts && !ends) {
+    if (!text) return block;
+    return text + (text.endsWith(eol + eol) ? "" : text.endsWith("\n") ? eol : eol + eol) + block;
+  }
+  const [from, to] = [text.indexOf(start), text.indexOf(end)];
+  if (starts !== 1 || ends !== 1 || to < from) refuse("this run's marker comments in the description are missing, repeated or out of order");
+  return text.slice(0, from) + block + text.slice(to + end.length);
+}
+
+/** 05-pr.json (the lookup) + 05-section.md → 05-pr.md, the whole new description. */
+export function writePrBody({ runDir }) {
+  const pr = readPr(runDir);
+  if (!pr || !(pr.body === null || typeof pr.body === "string")) throw new Error("PR text not updated: 05-pr.json holds no pull request body");
+  let section;
+  try { section = readFileSync(join(runDir, "05-section.md"), "utf8"); } catch { throw new Error("PR text not updated: 05-section.md is missing"); }
+  const merged = mergeBody({ body: pr.body, slug: posix.basename(runDir.replaceAll("\\", "/")), section });
+  const file = join(runDir, "05-pr.md");
+  writeFileSync(file, merged);
+  return { file, changed: merged !== (pr.body ?? "") };
+}

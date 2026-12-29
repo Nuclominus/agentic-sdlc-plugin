@@ -2637,11 +2637,7 @@ return `PR_URL: null` with these lines, one PUSH_BLOCKED_AT for each entry that 
 PUSH_BLOCKED: {its `reason`, or its error}
 PUSH_BLOCKED_AT: {path:line} {commit}
 Never open the listed commits, and never write the value: path, line and commit only.
-When you committed leftover files (your step 2), also read `start_head` and `start_tree` in
-docs/plans/{task_slug}/.checkpoint/_scope.json. If both are set, run
-`git diff --name-only {start_head} {start_tree}`: it lists the files that already held uncommitted
-changes before this run. Name each one you committed on this line of your return value:
-MIXED_FILES: {paths} (may also contain the user's changes from before the run)
+A blocked return still returns the `lines` of your `leftovers` command.
 
 Write the final PR summary to: docs/plans/{task_slug}/05-pr.md
 When a PR is already open, your steps build that file from its current description: never replace it
@@ -2652,10 +2648,11 @@ Return value section or this prompt names. When the per-call context carries doc
 return the line DOCS_COMMIT: <sha|none>.
 ```
 
-**After the documentation phase returns, in every mode**, print each `LEFT_UNCOMMITTED`,
-`MIXED_FILES` and `FAILURE_REASON` line it returned, and repeat it in the final summary. Outside docs
-repo mode, a `PUSH_REJECTED: <reason>` line means the PR does not carry this run's code: print
-`⚠️ code push rejected — {reason}; push the branch yourself`, also in the final summary.
+**After the documentation phase returns, in every mode**, also after a `PUSH_BLOCKED` return, print
+each `COMMITTED`, `LEFT_UNCOMMITTED`, `MIXED_FILES`, `LEFTOVERS_WARNING` and `FAILURE_REASON` line it
+returned, and repeat the latest ones in the final summary. Outside docs repo mode, a
+`PUSH_REJECTED: <reason>` line means nothing was pushed, so no PR carries this run's code: print
+`⚠️ code not pushed — {reason}; push the branch yourself`, also in the final summary.
 
 **After the documentation phase returns, in docs repo mode** (`CONTEXT.docs_repo.managed`), run
 these marks only once that unit's 3d-3 checkpoint is written, so a docs phase retried after a 3e

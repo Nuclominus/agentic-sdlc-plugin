@@ -96,6 +96,13 @@ function writeState(checkpointDir, state) {
   renameSync(`${file}.tmp`, file);
 }
 
+/** The tree and commit recorded when this run started; both are null without a usable record. */
+export function scopeBaseline(checkpointDir) {
+  const { known, broken, state } = readState(checkpointDir);
+  const { start_tree, start_head } = known && !broken ? state : { start_tree: null, start_head: null };
+  return { start_tree, start_head };
+}
+
 export function startScope({ checkpointDir, cwd = process.cwd() }) {
   const missed = (why) => [`WARN: scope baseline not taken — ${why}; security will run`];
   const { known, state } = readState(checkpointDir);
