@@ -2560,7 +2560,7 @@ test("the documentation phase commits the run's leftover files by path and leave
   const steps = writerSteps();
   const rule = between(steps, "**Commit the run's leftover files**", "3. **");
   assert.match(rule, /not in docs repo mode/i);
-  assert.match(rule, /phase reports[^]*names it as created or changed/);
+  assert.match(rule, /phase report[^]*names it as created or changed/);
   assert.match(rule, /git --literal-pathspecs add -- /);
   assert.match(rule, /git --literal-pathspecs commit -m "<message>" -- /);
   assert.match(rule, /never `git add -A`/);
@@ -2603,4 +2603,20 @@ test("the orchestrator reports a rejected push outside docs repo mode", () => {
   const after = between(orchestratorText(), "**After the documentation phase returns, in every mode**", "**After the documentation phase returns, in docs repo mode**");
   for (const line of ["PUSH_REJECTED", "LEFT_UNCOMMITTED", "MIXED_FILES"]) assert.ok(after.includes(line), line);
   assert.match(after, /final summary/);
+});
+
+test("the documentation phase commits the files it wrote itself, unless they already held other changes", () => {
+  const steps = writerSteps();
+  const status = "git -c core.quotePath=false status --porcelain -uall";
+  const first = steps.slice(0, steps.indexOf("\n1. **"));
+  assert.ok(first.includes(status), "the state before its own edits is read first");
+  assert.match(first, /before you invoke a skill or edit a file/);
+  assert.match(first, /not in docs repo mode/i);
+  const rule = between(steps, "**Commit the run's leftover files**", "3. **");
+  assert.ok(rule.includes(status));
+  assert.match(rule, /after your last edit/i);
+  assert.match(rule, /ignore everything\s+under\s+`docs\/plans\/` and `\.sdlc\/`/);
+  assert.match(rule, /You created or edited it in this phase[^]*not in your first list[^]*the run's/);
+  assert.match(rule, /in your first list[^]*you edited it too[^]*do not commit it[^]*`LEFT_UNCOMMITTED`[^]*reason/i);
+  assert.match(agentText("document-writer"), /^LEFT_UNCOMMITTED: .*already had uncommitted changes/m);
 });

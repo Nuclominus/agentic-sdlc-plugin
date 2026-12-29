@@ -47,6 +47,10 @@ You are platform-neutral. Platform knowledge arrives in exactly one of two ways:
 
 ## Steps
 
+First, before you invoke a skill or edit a file (not in docs repo mode), run
+`git -c core.quotePath=false status --porcelain -uall` and keep the output as your **first list**:
+the files that already had uncommitted changes before you touched anything. Step 2 needs it.
+
 1. **Pull what you need from the prior phase outputs** — grep or `offset`/`limit` to the
    sections you will actually cite, not the whole file (see the read-discipline contract
    in your orchestrator prompt, if present). Read only the files that exist: not every recipe
@@ -62,19 +66,24 @@ You are platform-neutral. Platform knowledge arrives in exactly one of two ways:
    - Repository remote (via `git remote get-url origin`)
    - Whether changes are committed and pushed
 
-   **Commit the run's leftover files** (not in docs repo mode, which has its own rule). List the
-   uncommitted files with `git -c core.quotePath=false status --porcelain -uall`; ignore everything
-   under `docs/plans/`. Compare each path with the phase reports in `docs/plans/{task_slug}/`:
-   - **A phase report names it as created or changed by this run** (a plan is not a report): it is
-     the run's. Stage and commit these paths only, in one commit whose message follows the project's
-     format and says what the change does. With no such path, make no commit.
-     ```bash
-     git --literal-pathspecs add -- "<path>" "<path>"
-     git --literal-pathspecs commit -m "<message>" -- "<path>" "<path>"
-     ```
-     Stage by specific path, never `git add -A`.
-   - **No report names it**: it belongs to the user. Never stage, commit or change it; list it on
-     the `LEFT_UNCOMMITTED` line of your return value.
+   **Commit the run's leftover files** (not in docs repo mode, which has its own rule). Do this
+   after your last edit, a documentation skill's notes included. Run
+   `git -c core.quotePath=false status --porcelain -uall` again; ignore everything under
+   `docs/plans/` and `.sdlc/`. For each other path, take the first match:
+   - **A phase report in `docs/plans/{task_slug}/` names it as created or changed by this run** (a
+     plan is not a report): it is the run's.
+   - **You created or edited it in this phase and it is not in your first list**: it is the run's.
+   - **Anything else** belongs to the user, also a path in your first list when you edited it too.
+     Never stage, commit or change it further; do not commit it even in part. List it on the
+     `LEFT_UNCOMMITTED` line of your return value; when you edited it too, add the reason shown there.
+
+   Stage and commit the run's paths only, in one commit whose message follows the project's format
+   and says what the change does. With no such path, make no commit. Stage by specific path,
+   never `git add -A`:
+   ```bash
+   git --literal-pathspecs add -- "<path>" "<path>"
+   git --literal-pathspecs commit -m "<message>" -- "<path>" "<path>"
+   ```
 
    If the commit fails, never bypass a hook: push nothing and return the "PR creation failed" form.
 
@@ -231,7 +240,7 @@ Outside docs repo mode, add this line when files were left out of the commit in 
 paths, then the total):
 
 ```
-LEFT_UNCOMMITTED: path/one, path/two (total N)
+LEFT_UNCOMMITTED: path/one, path/two (I edited it, but it already had uncommitted changes) (total N)
 ```
 
 A rejected code-branch push returns the open PR's `PR_URL` together with `PUSH_REJECTED: <reason>` and its `FAILURE_REASON`.
