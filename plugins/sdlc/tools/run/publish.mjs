@@ -1,6 +1,6 @@
 // What the documentation phase does with git and with the pull request's text: commit the files the run
 // left uncommitted, push the branch, merge one section into the description. It never calls `gh`.
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -13,18 +13,36 @@ export const LEFTOVERS_FILE = "_leftovers.json";
 const OWN_FILE = "05-own.txt";
 const SHOWN = 20;
 
+// Settings of the user that would change what a call reads or prints; the ones for one command stand at its call.
+const PINNED = ["-c", "core.fsmonitor=false", "-c", "color.ui=false"];
+
 function run(cwd, args, { input, env } = {}) {
-  const r = spawnSync("git", args, { cwd, input, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: env ? { ...process.env, ...env } : process.env });
+  const r = spawnSync("git", [...PINNED, ...args], { cwd, input, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: env ? { ...process.env, ...env } : process.env });
   return { code: r.error ? -1 : r.status ?? -1, out: r.stdout ?? "", err: r.error ? r.error.message : `${r.stderr ?? ""}\n${r.stdout ?? ""}` };
 }
 const list = (out) => out.split("\0").filter(Boolean);
 const nul = (paths) => paths.map((p) => `${p}\0`).join("");
 
-// A hook or a remote can print a credential, and this text reaches reports.
+// A hook or a remote can print a credential, and this text reaches reports. Git's own lines keep their words,
+// because a file or branch name may hold a secret word.
+const HIDDEN = "[hidden]";
+const ASSIGNED = new RegExp(`((?:${SECRET_WORDS})[\\w-]*["']?\\s*[:=]\\s*)(\\S.*)$`, "i");
+const SPACED = new RegExp(`((?:${SECRET_WORDS})[\\w-]*\\s+)(?=\\S*\\d)[^\\s()]{6,}`, "gi");
+function masked(text) {
+  const own = /^(!|error:|fatal:)/.test(text);
+  return text.replace(/\/\/[^/@\s]+@/g, "//")
+    .replace(ASSIGNED, (all, word, value) => {
+      if (!own) return word + HIDDEN;
+      const [first] = value.split(/\s/);
+      return first === value || /\d/.test(first) ? word + HIDDEN + value.slice(first.length) : all;
+    })
+    .replace(SPACED, `$1${HIDDEN}`);
+}
 function why(text) {
-  const secret = new RegExp(SECRET_WORDS, "i");
-  return text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/^hint:/.test(l)).slice(-10)
-    .map((l) => (secret.test(l) ? "[line hidden: it holds a secret word]" : l.replace(/\/\/[^/@\s]+@/g, "//"))).join("; ").slice(0, 1000);
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/^hint:/.test(l));
+  // The status of a refused ref comes first, so a long hook output cannot push it out.
+  const status = lines.filter((l) => l.startsWith("! "));
+  return [...status, ...lines.filter((l) => !l.startsWith("! ")).slice(-10)].map(masked).join("; ").slice(0, 1000);
 }
 function must(cwd, args, opts) {
   const r = run(cwd, args, opts);
@@ -42,10 +60,12 @@ const onDisk = (path) => { try { lstatSync(path); return true; } catch { return 
 
 // ---------------------------------------------------------------- what is dirty
 
-/** Map of path → { sub, nested, untracked, removed, pair }; `pair` is the other side of a staged rename. */
+/** Map of path → { sub, nested, untracked, removed, staged, unmerged, pair }; `pair` is the other side of a staged rename. */
 function dirtyFiles(root) {
   const files = new Map();
-  const fields = must(root, ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules=none", "--find-renames"]).split("\0");
+  const fields = must(root, ["--no-optional-locks", "-c", "status.renames=true", "-c", "diff.renames=true",
+    "-c", "status.renameLimit=1000", "-c", "diff.renameLimit=1000",
+    "status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules=none", "--find-renames"]).split("\0");
   for (let i = 0; i < fields.length; i++) {
     const f = fields[i];
     if (f.startsWith("? ")) {
@@ -59,11 +79,14 @@ function dirtyFiles(root) {
     const parts = f.split(" ");
     const path = parts.slice(skip).join(" ");
     const sub = parts[2][0] === "S" ? (parts[2][1] === "C" || parts[1][0] !== "." ? "moved" : "inside") : null;
-    const entry = { sub, removed: parts[1][0] === "D" };
+    const entry = { sub, removed: parts[1][0] === "D", staged: parts[1][0] !== ".", unmerged: f[0] === "u" };
     if (f[0] === "2") {
       const from = fields[++i];
-      entry.pair = from;
-      files.set(from, { ...files.get(from), removed: true, pair: path });
+      // A copy (`C`) leaves its source as it is; only a rename removes it.
+      if (parts[8][0] === "R") {
+        entry.pair = from;
+        files.set(from, { ...files.get(from), removed: true, staged: true, pair: path });
+      }
     }
     files.set(path, { ...files.get(path), ...entry });
   }
@@ -133,14 +156,19 @@ function readPr(runDir) {
 
 const USUAL_BASES = /^(main|master|develop|trunk)$/i;
 
-/** Default branches of `remote`: the local record can be stale, so the remote is asked as well. */
+/** Every address a push to `remote` writes to. */
+const pushUrls = (root, remote) => (line(root, ["remote", "get-url", "--push", "--all", remote]) ?? remote).split(/\r?\n/);
+
+/** Default branches of where a push goes. `known` only when every address answers; the local record can be stale. */
 function defaultBranches(root, remote) {
   const prefix = `refs/remotes/${remote}/`;
   const local = line(root, ["symbolic-ref", "--quiet", `${prefix}HEAD`]);
-  const r = spawnSync("git", ["ls-remote", "--symref", "--", remote, "HEAD"],
-    { cwd: root, encoding: "utf8", timeout: 20000, env: { ...process.env, ...unattendedEnv(root) } });
-  const asked = r.status === 0 ? /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(r.stdout ?? "")?.[1] : null;
-  return [local?.startsWith(prefix) ? local.slice(prefix.length) : null, asked].filter(Boolean);
+  const asked = pushUrls(root, remote).map((url) => {
+    const r = spawnSync("git", ["ls-remote", "--symref", "--", url, "HEAD"],
+      { cwd: root, encoding: "utf8", timeout: 20000, env: { ...process.env, ...unattendedEnv(root) } });
+    return r.status === 0 ? /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(r.stdout ?? "")?.[1] ?? null : null;
+  });
+  return { names: [local?.startsWith(prefix) ? local.slice(prefix.length) : null, ...asked].filter(Boolean), known: asked.every(Boolean) };
 }
 
 /** `host/owner/name` in lower case, or null for an address that proves nothing, such as a local path. */
@@ -156,7 +184,7 @@ export function repoId(url) {
 function onAFork(root, remote, target, pr) {
   if (pr?.state !== "OPEN" || pr.isCrossRepository !== true || pr.headRefName !== target) return false;
   const base = repoId(String(pr.url ?? "").replace(/\/pull\/\d+.*$/, ""));
-  const urls = (line(root, ["remote", "get-url", "--push", "--all", remote]) ?? remote).split(/\r?\n/).map(repoId);
+  const urls = pushUrls(root, remote).map(repoId);
   const name = (id) => id.slice(id.indexOf("/") + 1);
   return Boolean(base) && urls.every((id) => id && name(id) !== name(base));
 }
@@ -164,17 +192,18 @@ function onAFork(root, remote, target, pr) {
 /** Throws when the branch or its push target is a base branch; returns the warnings when that cannot be told. */
 function guardBase(root, { branch, remote, target }, pr) {
   if (remote && onAFork(root, remote, target, pr)) return [];
-  const defaults = remote ? defaultBranches(root, remote) : [];
-  const protectedNames = new Set([...defaults, ...(pr?.state === "OPEN" && pr.baseRefName ? [pr.baseRefName] : [])]);
+  const defaults = remote ? defaultBranches(root, remote) : { names: [], known: false };
+  const protectedNames = new Set([...defaults.names, ...(pr?.state === "OPEN" && pr.baseRefName ? [pr.baseRefName] : [])]);
   const hit = [branch, target].find((name) => protectedNames.has(name));
   if (hit) throw new Error(`'${hit}' is the base branch, and this run may not commit or push to it`);
-  if (defaults.length) return [];
+  if (defaults.known) return [];
   const usual = [branch, target].find((name) => USUAL_BASES.test(name));
   if (usual) throw new Error(`the default branch of the remote is unknown, and '${usual}' may be it`);
   return [`the default branch of the remote is unknown, so '${target}' was not checked against it`];
 }
 
-const currentBranch = (root) => line(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+// Not `--short`: it prints `heads/x` when a tag is also named x.
+const currentBranch = (root) => line(root, ["symbolic-ref", "--quiet", "HEAD"])?.replace(/^refs\/heads\//, "") ?? null;
 
 function unfinished(root) {
   const at = (name) => existsSync(resolve(root, line(root, ["rev-parse", "--git-path", name]) ?? name));
@@ -188,18 +217,20 @@ function unfinished(root) {
 
 const COMMITTED_BY_RULE = "docs/plans and .sdlc are never committed";
 const show = (path) => (/[\x00-\x1f\x7f",]/.test(path) ? JSON.stringify(path) : path);
-const some = (paths) => `${paths.slice(0, SHOWN).map(show).join(", ")} (total ${paths.length})`;
+const all = (paths, shown = paths.length) => `${paths.slice(0, shown).map(show).join(", ")} (total ${paths.length})`;
 
 function linesOf({ committed, left_uncommitted, mixed, warnings }) {
   const reasons = new Map();
   for (const { path, reason } of left_uncommitted) reasons.set(reason, [...reasons.get(reason) ?? [], path]);
   return [
-    ...(committed.length ? [`COMMITTED: ${some(committed)}`] : []),
-    ...[...reasons].map(([reason, paths]) => `LEFT_UNCOMMITTED: ${some(paths)}: ${reason}`),
-    ...(mixed.length ? [`MIXED_FILES: ${some(mixed)}: committed, but may also hold changes from before the run`] : []),
+    ...(committed.length ? [`COMMITTED: ${all(committed)}`] : []),
+    ...[...reasons].map(([reason, paths]) => `LEFT_UNCOMMITTED: ${all(paths, SHOWN)}: ${reason}`),
+    ...(mixed.length ? [`MIXED_FILES: ${all(mixed)}: committed, but may also hold changes from before the run`] : []),
     ...warnings.map((w) => `LEFTOVERS_WARNING: ${w}`),
   ];
 }
+
+const NAMES = ["-z", "--name-only", "--no-renames", "--ignore-submodules=none", "--no-relative"];
 
 // The commit is built in a copy of the index, so a failure leaves the real one untouched and other staged files stay out.
 function commitPaths(root, paths, files, messageFile) {
@@ -207,27 +238,40 @@ function commitPaths(root, paths, files, messageFile) {
   try {
     const env = { GIT_INDEX_FILE: join(tmp, "index") };
     const real = resolve(root, must(root, ["rev-parse", "--git-path", "index"]).replace(/\r?\n$/, ""));
-    if (existsSync(real)) copyFileSync(real, env.GIT_INDEX_FILE);
-    must(root, ["read-tree", "--reset", "HEAD"], { env });
+    if (existsSync(real)) {
+      copyFileSync(real, env.GIT_INDEX_FILE);
+      // Without the index's own time git takes a same-size edit from that second for unchanged.
+      const { atime, mtime } = statSync(real);
+      utimesSync(env.GIT_INDEX_FILE, atime, mtime);
+    }
+    must(root, ["read-tree", "--no-recurse-submodules", "--reset", "HEAD"], { env });
     // Staged as removed yet on disk and not listed as untracked: `git rm --cached` of a file that is now ignored.
     const untrack = paths.filter((p) => files.get(p).removed && !files.get(p).untracked);
     const rest = paths.filter((p) => !untrack.includes(p));
     if (untrack.length) must(root, ["update-index", "--force-remove", "-z", "--stdin"], { env, input: nul(untrack) });
     if (rest.length) must(root, ["update-index", "--add", "--remove", "--replace", "-z", "--stdin"], { env, input: nul(rest) });
-    if (must(root, ["write-tree"], { env }) === must(root, ["rev-parse", "HEAD^{tree}"])) return [];
-    const r = run(root, ["commit", "-q", "-F", messageFile], { env });
-    if (r.code !== 0) throw new Error(`git commit failed: ${why(r.err)}`);
+    const changed = list(must(root, ["diff-index", "--cached", "-r", ...NAMES, "HEAD"], { env }));
+    const extra = changed.filter((p) => !paths.includes(p));
+    if (extra.length) throw new Error(`the commit would also change files that were not selected: ${all(extra, SHOWN)}`);
+    // Only a staged version that the disk no longer holds can be dirty and still give nothing to commit.
+    const lost = paths.filter((p) => !changed.includes(p) && !files.get(p).staged);
+    if (lost.length) throw new Error(`the commit would miss selected files: ${all(lost, SHOWN)}`);
+    if (!changed.length) return { committed: [] };
+    const r = run(root, ["commit", "-q", "--cleanup=whitespace", "-F", messageFile], { env });
+    if (r.code !== 0) throw new Error(`git commit failed: ${why(r.err) || `exit code ${r.code} and no message; a hook may have refused it`}`);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
-  const committed = list(must(root, ["diff-tree", "-r", "-z", "--no-commit-id", "--name-only", "--no-renames", "HEAD"]));
-  const touched = [...new Set([...paths, ...committed])].map((p) => `:(top,literal)${p}`);
-  run(root, ["reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: nul(touched) });
-  return committed;
+  const committed = list(must(root, ["diff-tree", "-r", "--no-commit-id", ...NAMES, "HEAD"]));
+  const refresh = run(root, ["reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: nul(committed.map((p) => `:(top,literal)${p}`)) });
+  return {
+    committed,
+    warning: refresh.code === 0 ? null : `the commit was made, but git could not refresh the index (${why(refresh.err)}), so the committed files may show as changed`,
+  };
 }
 
 function dirtyBeforeRun(runDir, root) {
   const { start_tree, start_head } = scopeBaseline(join(runDir, ".checkpoint"));
   if (![start_tree, start_head].every((id) => typeof id === "string" && TREE_ID.test(id))) return new Set();
-  const r = run(root, ["diff", "-z", "--name-only", "--no-renames", "--end-of-options", start_head, start_tree]);
+  const r = run(root, ["diff", ...NAMES, "--end-of-options", start_head, start_tree]);
   return new Set(r.code === 0 ? list(r.out) : []);
 }
 
@@ -252,6 +296,7 @@ export function commitLeftovers({ runDir, cwd = process.cwd() }) {
 
   const reasonFor = (path, entry) => {
     if (skip(path)) return COMMITTED_BY_RULE;
+    if (entry.unmerged) return "it has an unresolved merge conflict";
     if (entry.nested) return "it is a separate git repository";
     if (entry.sub === "inside") return "it is a submodule with uncommitted work inside";
     if (reported.has(path)) return null;
@@ -263,7 +308,7 @@ export function commitLeftovers({ runDir, cwd = process.cwd() }) {
   const chosen = new Set([...files].filter(([path, entry]) => reasonFor(path, entry) === null).map(([path]) => path));
   for (const path of [...chosen]) {
     const { pair } = files.get(path);
-    if (pair && !skip(pair)) chosen.add(pair);
+    if (pair && !skip(pair) && !files.get(pair).unmerged) chosen.add(pair);
   }
 
   const finish = (added, failed = false) => {
@@ -292,7 +337,9 @@ export function commitLeftovers({ runDir, cwd = process.cwd() }) {
     try { to = pushTarget(root, branch, pr); } catch { to = { remote: null, target: branch }; }
     warnings.push(...guardBase(root, { branch, ...to }, pr));
     if (!read("05-message.txt").trim()) throw new Error("the commit message in 05-message.txt is empty");
-    return finish(commitPaths(root, [...chosen], files, join(runDir, "05-message.txt")));
+    const { committed, warning } = commitPaths(root, [...chosen], files, join(runDir, "05-message.txt"));
+    if (warning) warnings.push(warning);
+    return finish(committed);
   } catch (e) {
     e.result = finish([], true);
     throw e;
@@ -329,7 +376,9 @@ export function pushBranch({ runDir, cwd = process.cwd() }) {
   if (pr?.state === "OPEN" && pr.headRefName && pr.headRefName !== target) {
     throw new Error(`the open pull request is for '${pr.headRefName}', but this branch pushes to '${target}'`);
   }
-  const r = run(root, ["push", "--", remote, `refs/heads/${branch}:${ref}`], { env: unattendedEnv(root) });
+  const cfg = (...a) => line(root, ["config", "--get", ...a]);
+  const subs = cfg("push.recurseSubmodules") ?? (cfg("--type=bool", "submodule.recurse") === "true" ? "on-demand" : "no");
+  const r = run(root, ["-c", "color.push=false", "push", "--no-follow-tags", `--recurse-submodules=${["check", "on-demand"].includes(subs) ? "check" : "no"}`, "--", remote, `refs/heads/${branch}:${ref}`], { env: unattendedEnv(root) });
   if (r.code !== 0) throw new Error(`git push failed: ${why(r.err)}`);
   return { remote: remote.replace(/\/\/[^/@\s]+@/, "//"), branch, target, warnings };
 }

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -278,6 +278,128 @@ test("a nested repository or a submodule the writer touched is never committed u
   assert.match(r.left_uncommitted[0].reason, /repository/);
 });
 
+const hookFile = (w, name, body) => {
+  const file = join(w.root, ".git", "hooks", name);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `#!/bin/sh\n${body}\n`);
+  chmodSync(file, 0o755);
+};
+
+test("a staged copy keeps its source under copy detection, and other user settings change nothing", () => {
+  const text = "one\ntwo\nthree\nfour\nfive\n";
+  const settings = [["diff.renames", "copies"], ["status.renames", "copies"], ["status.renames", "false"], ["status.renameLimit", "1"], ["commit.cleanup", "strip"],
+    ["core.fsmonitor", "/bin/false"], ["status.showUntrackedFiles", "no"], ["color.ui", "always"], ["diff.ignoreSubmodules", "all"], ["diff.relative", "true"], ["core.quotePath", "true"]];
+  for (const [key, value] of settings) {
+    const w = world({ files: { "src.txt": text, "old.txt": "alpha\nbeta\ngamma\ndelta\n", "old2.txt": "1a\n2b\n3c\n4d\n" } });
+    w.git("config", key, value);
+    w.write("src.txt", `${text}six\n`);
+    w.write("copy.txt", text);
+    w.git("mv", "old.txt", "new.txt");
+    w.git("mv", "old2.txt", "new2.txt");
+    w.git("add", "src.txt", "copy.txt");
+    w.start();
+    const r = w.commit(["src.txt", "copy.txt", "new.txt", "new2.txt"], { message: "fix: x\n\n# kept\n" });
+    const label = `${key}=${value}`;
+    assert.equal(r.code, 0, `${label} ${JSON.stringify(r)}`);
+    assert.deepEqual(w.git("ls-tree", "-r", "--name-only", "HEAD").trim().split("\n"), ["copy.txt", "new.txt", "new2.txt", "seed.txt", "src.txt"], label);
+    assert.equal(w.git("show", "HEAD:src.txt"), `${text}six\n`, label);
+    assert.match(w.git("log", "-1", "--format=%B"), /# kept/, label);
+  }
+});
+
+test("a commit that would change a path nobody selected is refused before it is made", () => {
+  const w = world({ files: { "a/b.txt": "1\n" } });
+  w.start();
+  rmSync(join(w.root, "a"), { recursive: true });
+  w.write("a", "a file where the directory was\n");
+  const before = [w.head(), w.git("status", "--porcelain", "--", "a")];
+  const r = w.commit(["a"]);
+  assert.equal(r.code, 2);
+  assert.match(r.error, /a\/b\.txt/);
+  assert.deepEqual([w.head(), w.git("status", "--porcelain", "--", "a")], before);
+  assert.equal(w.commit(["a", "a/b.txt"]).code, 0);
+});
+
+test("a same-size edit in the second of the last index write is committed, not silently dropped", () => {
+  const w = world();
+  const [file, index] = [join(w.root, "seed.txt"), join(w.root, ".git", "index")];
+  const past = new Date("2020-01-01T00:00:00Z");
+  w.git("config", "core.trustctime", "false");
+  utimesSync(file, past, past);
+  w.git("update-index", "--refresh");
+  w.start();
+  w.write("seed.txt", "SEED\n");
+  utimesSync(file, past, past);
+  utimesSync(index, past, past);
+  const r = w.commit(["seed.txt"]);
+  assert.deepEqual([r.code, r.committed], [0, ["seed.txt"]], JSON.stringify(r));
+});
+
+test("a staged change that the disk no longer holds is no commit and stays staged", () => {
+  const w = world();
+  w.write("seed.txt", "staged\n");
+  w.git("add", "seed.txt");
+  w.write("seed.txt", "seed\n");
+  w.start();
+  w.write("note.md", "1\n");
+  const r = w.commit(["seed.txt", "note.md"]);
+  assert.deepEqual([r.code, r.committed, leftPaths(r)], [0, ["note.md"], ["seed.txt"]], JSON.stringify(r));
+  assert.equal(w.git("show", ":seed.txt"), "staged\n");
+});
+
+test("committed and mixed lines name every path; left files are cut with the total", () => {
+  const names = Array.from({ length: 25 }, (_, i) => `f${String(i).padStart(2, "0")}.txt`);
+  const w = world({ scope: { max_files: 5, max_loc: 200, sensitive_paths: ["auth"] }, files: Object.fromEntries(names.map((n) => [n, "1\n"])) });
+  for (const n of names) w.write(n, "user\n");
+  w.cli("scope", "docs/plans/x", "--start");
+  for (const n of names) { w.write(n, "run\n"); w.write(`left-${n}`, "1\n"); }
+  w.start();
+  const { lines } = w.commit(names);
+  for (const label of ["COMMITTED", "MIXED_FILES"]) {
+    const found = lines.find((l) => l.startsWith(`${label}: `));
+    for (const n of names) assert.ok(found.includes(n), `${label} ${n}`);
+    assert.match(found, /\(total 25\)/);
+  }
+  const left = lines.find((l) => l.startsWith("LEFT_UNCOMMITTED: "));
+  assert.equal(left.match(/left-/g).length, 20);
+  assert.match(left, /\(total 25\)/);
+});
+
+test("a file with an unresolved conflict stays, with that reason, and the rest is committed", () => {
+  const w = world();
+  w.write("seed.txt", "stashed\n");
+  w.git("stash", "push", "-q", "-m", "t");
+  w.write("seed.txt", "committed\n");
+  w.git("commit", "-qam", "c");
+  spawnSync("git", ["stash", "pop"], { cwd: w.root, env: ENV });
+  assert.match(w.git("status", "--porcelain", "--", "seed.txt"), /^UU/);
+  w.start();
+  w.write("note.md", "1\n");
+  const r = w.commit(["seed.txt", "note.md"]);
+  assert.deepEqual([r.code, r.committed, leftPaths(r)], [0, ["note.md"], ["seed.txt"]], JSON.stringify(r));
+  assert.match(r.left_uncommitted[0].reason, /conflict/);
+  assert.match(w.git("status", "--porcelain", "--", "seed.txt"), /^UU/);
+});
+
+test("a hook that fails silently is named with its exit code", () => {
+  const w = world();
+  hookFile(w, "pre-commit", "exit 3");
+  w.start();
+  w.write("seed.txt", "2\n");
+  assert.match(w.commit(["seed.txt"]).error, /exit code \d+[^]*hook may have refused/);
+});
+
+test("a failed index refresh after the commit is a warning", () => {
+  const w = world();
+  hookFile(w, "post-commit", ": > .git/index.lock");
+  w.start();
+  w.write("seed.txt", "2\n");
+  const r = w.commit(["seed.txt"]);
+  assert.deepEqual([r.code, r.committed], [0, ["seed.txt"]]);
+  assert.match(r.warnings.join(), /index[^]*index\.lock/);
+  assert.ok(r.lines.some((l) => l.startsWith("LEFTOVERS_WARNING: ")));
+});
+
 // ---------------------------------------------------------------- push-branch
 
 test("a new branch goes to origin, and one tracking the base branch never reaches it", () => {
@@ -410,6 +532,50 @@ test("a real fork's own main may be pushed; the same repository under another ad
     assert.match(w.push().error ?? "", /base branch/);
     assert.deepEqual([w.tip("own/repo.git"), w.tip("me/repo.git")], before);
   }
+});
+
+test("the default branch is read from every push address, not from the fetch address", () => {
+  const w = world({ branch: "stable" });
+  const other = join(w.top, "other.git");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "stable", other], { env: ENV });
+  w.git("push", "-q", other, "main:stable");
+  w.git("remote", "set-url", "--push", "origin", other);
+  assert.match(w.push().error, /'stable' is the base branch/);
+  const u = world({ branch: "develop" });
+  u.git("remote", "set-url", "--add", "--push", "origin", join(u.top, "origin.git"));
+  u.git("remote", "set-url", "--add", "--push", "origin", join(u.top, "gone.git"));
+  assert.match(u.push().error, /default branch[^]*unknown/, "one silent address makes it unknown");
+  assert.equal(u.onOrigin("develop"), "");
+});
+
+test("a tag with the branch's name does not hide a base branch", () => {
+  const w = world({ branch: "main" });
+  w.git("tag", "main");
+  assert.match(w.push().error, /base branch/);
+});
+
+test("a push sends this branch only, whatever the user's push settings add", () => {
+  const w = world();
+  w.git("config", "push.followTags", "true");
+  w.git("tag", "-a", "v1", "-m", "v1");
+  assert.equal(w.push().code, 0);
+  assert.doesNotMatch(execFileSync("git", ["for-each-ref"], { cwd: join(w.top, "origin.git"), encoding: "utf8" }), /refs\/tags/);
+});
+
+test("a name that holds a secret word keeps git's reason; a value after the word is hidden", () => {
+  const w = world({ branch: "add-token" });
+  w.git("commit", "-q", "--allow-empty", "-m", "theirs");
+  w.git("push", "-q", "origin", "add-token");
+  w.git("reset", "-q", "--hard", "main");
+  w.git("commit", "-q", "--allow-empty", "-m", "ours");
+  assert.match(w.push().error, /\[rejected\] +add-token -> add-token \((fetch first|non-fast-forward)\)/);
+  const h = world({ files: { "token.txt": "1\n" } });
+  hookFile(h, "pre-commit", ["token=abc123", "password: correct horse", "Authorization: Bearer zz9plural", "error: api_key: swordfish", "error: src/token: cannot add to the index"].map((l) => `echo '${l}' >&2`).join("\n") + "\nexit 1");
+  h.start();
+  h.write("token.txt", "2\n");
+  const { error } = h.commit(["token.txt"]);
+  assert.doesNotMatch(error, /abc123|horse|zz9plural|swordfish/);
+  assert.match(error, /src\/token: cannot add to the index/);
 });
 
 test("a remote that looks like an option is refused", () => {
