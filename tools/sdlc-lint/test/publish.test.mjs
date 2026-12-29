@@ -610,20 +610,37 @@ test("a push sends this branch only, whatever the user's push settings add", () 
   assert.doesNotMatch(execFileSync("git", ["for-each-ref"], { cwd: join(w.top, "origin.git"), encoding: "utf8" }), /refs\/tags/);
 });
 
-test("a name that holds a secret word keeps git's reason; a value after the word is hidden", () => {
+test("every line that holds a secret word is hidden, whatever its shape", () => {
+  const w = world({ files: { "src/token.kt": "1\n" } });
+  const secret = ["token hunter", "error: password correcthorse", "fatal: secret swordfish", "api_key=abc", "! [rejected] token zebra -> fix (fetch first)",
+    "src/token.kt: password giraffe", "mysrc/token.kt walrus", "src/token.kt=ostrich"];
+  const open = ["src/token.kt:12: line too long", "see https://bob:hunter2@example.com/x?key=badger#panda end", "to postgres://bob:li#on/ti?ger@example.com/db"];
+  hookFile(w, "pre-commit", `${[...secret, ...open].map((l) => `echo '${l}' >&2`).join("\n")}\nexit 4`);
+  w.start();
+  w.write("src/token.kt", "2\n");
+  const { error } = w.commit(["src/token.kt"]);
+  assert.doesNotMatch(error, /hunter|correcthorse|swordfish|abc|zebra|giraffe|walrus|ostrich|badger|panda|bob/);
+  assert.match(error, /^git commit failed \(exit code \d+\): /);
+  assert.match(error, /src\/token\.kt:12: line too long/);
+  assert.match(error, /see https:\/\/example\.com\/x\S* end/);
+});
+
+test("a rejected push of a branch named after a secret word shows git's status and reason", () => {
   const w = world({ branch: "add-token" });
   w.git("commit", "-q", "--allow-empty", "-m", "theirs");
   w.git("push", "-q", "origin", "add-token");
   w.git("reset", "-q", "--hard", "main");
   w.git("commit", "-q", "--allow-empty", "-m", "ours");
-  assert.match(w.push().error, /\[rejected\] +add-token -> add-token \((fetch first|non-fast-forward)\)/);
-  const h = world({ files: { "token.txt": "1\n" } });
-  hookFile(h, "pre-commit", ["token=abc123", "password: correct horse", "Authorization: Bearer zz9plural", "error: api_key: swordfish", "error: src/token: cannot add to the index"].map((l) => `echo '${l}' >&2`).join("\n") + "\nexit 1");
-  h.start();
-  h.write("token.txt", "2\n");
-  const { error } = h.commit(["token.txt"]);
-  assert.doesNotMatch(error, /abc123|horse|zz9plural|swordfish/);
-  assert.match(error, /src\/token: cannot add to the index/);
+  const { error } = w.push();
+  assert.match(error, /^git push failed \(exit code 1\): ! \[rejected\] +add-token -> add-token \((fetch first|non-fast-forward)\)/);
+  const h = world({ branch: "token" });
+  const hook = join(h.top, "origin.git", "hooks", "update");
+  mkdirSync(dirname(hook), { recursive: true });
+  writeFileSync(hook, "#!/bin/sh\necho 'token hunter' >&2\necho 'add-token zebra' >&2\nexit 1\n");
+  chmodSync(hook, 0o755);
+  const r = h.push().error;
+  assert.doesNotMatch(r, /hunter|zebra/, "a branch that is only a secret word excuses nothing");
+  assert.match(r, /! \[remote rejected\] +token -> token \(hook declined\)/);
 });
 
 test("a remote that looks like an option is refused", () => {

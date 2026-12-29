@@ -23,30 +23,43 @@ function run(cwd, args, { input, env } = {}) {
 const list = (out) => out.split("\0").filter(Boolean);
 const nul = (paths) => paths.map((p) => `${p}\0`).join("");
 
-// A hook or a remote can print a credential, and this text reaches reports. Git's own lines keep their words,
-// because a file or branch name may hold a secret word.
-const HIDDEN = "[hidden]";
-const ASSIGNED = new RegExp(`((?:${SECRET_WORDS})[\\w-]*["']?\\s*[:=]\\s*)(\\S.*)$`, "i");
-const SPACED = new RegExp(`((?:${SECRET_WORDS})[\\w-]*\\s+)(?=\\S*\\d)[^\\s()]{6,}`, "gi");
-function masked(text) {
-  const own = /^(!|error:|fatal:)/.test(text);
-  return text.replace(/\/\/[^/@\s]+@/g, "//")
-    .replace(ASSIGNED, (all, word, value) => {
-      if (!own) return word + HIDDEN;
-      const [first] = value.split(/\s/);
-      return first === value || /\d/.test(first) ? word + HIDDEN + value.slice(first.length) : all;
-    })
-    .replace(SPACED, `$1${HIDDEN}`);
+// A hook or a remote can print a credential, and this text reaches reports. A line that holds a secret word is hidden
+// whole, unless the word is only part of a name this module passed to git.
+const HIDDEN_LINE = "[line hidden: it holds a secret word]";
+const isSecret = (text) => new RegExp(SECRET_WORDS, "i").test(text);
+const bareSecret = new RegExp(`^(?:${SECRET_WORDS})$`, "i");
+const PUSH_STATUS = /^(! \[(?:rejected|remote rejected|remote failure)\])\s+(\S+) -> (\S+) \((.*)\)$/;
+const cleanUrls = (text) => text.replace(/([a-z][\w+.-]*:\/\/)([^\s'"<>]+)/gi,
+  (_, scheme, rest) => scheme + rest.replace(/^.*@/, "").replace(/[?#].*$/, "?[hidden]"));
+
+/** `refs`: the branch, its push target and the remote; `paths`: the selected files. */
+function shown(raw, { refs = [], paths = [] }) {
+  const text = cleanUrls(raw);
+  const status = PUSH_STATUS.exec(text);
+  if (status && refs.includes(status[2]) && refs.includes(status[3])) {
+    return `${status[1]} ${status[2]} -> ${status[3]} (${isSecret(status[4]) ? "[hidden]" : status[4]})`;
+  }
+  if (!isSecret(text)) return text;
+  let rest = text;
+  // Whole names only: cutting a short name out of `api_key` would hide the word, not the secret.
+  for (const [names, after] of [[paths, "[\\s'\"),;:]"], [refs, "[\\s'\"),;]"]]) {
+    for (const name of names.filter((n) => isSecret(n) && !bareSecret.test(n))) {
+      rest = rest.replace(new RegExp(`(^|[\\s'"(])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|${after})`, "g"), "$1 ");
+    }
+  }
+  return isSecret(rest) ? HIDDEN_LINE : text;
 }
-function why(text) {
+function why(text, known = {}) {
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/^hint:/.test(l));
   // The status of a refused ref comes first, so a long hook output cannot push it out.
   const status = lines.filter((l) => l.startsWith("! "));
-  return [...status, ...lines.filter((l) => !l.startsWith("! ")).slice(-10)].map(masked).join("; ").slice(0, 1000);
+  return [...status, ...lines.filter((l) => !l.startsWith("! ")).slice(-10)].map((l) => shown(l, known)).join("; ").slice(0, 1000);
 }
+/** Always names the step and the exit code, because the output itself may be hidden or empty. */
+const failure = (step, r, known, silent = "no message") => new Error(`git ${step} failed (exit code ${r.code}): ${why(r.err, known) || silent}`);
 function must(cwd, args, opts) {
   const r = run(cwd, args, opts);
-  if (r.code !== 0) throw new Error(`git ${args[0]} failed: ${why(r.err)}`);
+  if (r.code !== 0) throw failure(args.find((a, i) => !a.startsWith("-") && args[i - 1] !== "-c"), r, opts?.known);
   return r.out;
 }
 const line = (cwd, args) => { const r = run(cwd, args); return r.code === 0 ? r.out.replace(/\r?\n$/, "") || null : null; };
@@ -243,7 +256,8 @@ function staleEntries(root, paths, env, file) {
 }
 
 // The commit is built in a copy of the index, so a failure leaves the real one untouched and other staged files stay out.
-function commitPaths(root, paths, files, messageFile) {
+function commitPaths(root, paths, files, messageFile, refs) {
+  const known = { refs, paths };
   const tmp = mkdtempSync(join(tmpdir(), "sdlc-commit-"));
   let unchanged;
   try {
@@ -259,8 +273,8 @@ function commitPaths(root, paths, files, messageFile) {
     // Staged as removed yet on disk and not listed as untracked: `git rm --cached` of a file that is now ignored.
     const untrack = paths.filter((p) => files.get(p).removed && !files.get(p).untracked);
     const rest = paths.filter((p) => !untrack.includes(p));
-    if (untrack.length) must(root, ["update-index", "--force-remove", "-z", "--stdin"], { env, input: nul(untrack) });
-    if (rest.length) must(root, ["update-index", "--add", "--remove", "--replace", "-z", "--stdin"], { env, input: nul(rest) });
+    if (untrack.length) must(root, ["update-index", "--force-remove", "-z", "--stdin"], { env, input: nul(untrack), known });
+    if (rest.length) must(root, ["update-index", "--add", "--remove", "--replace", "-z", "--stdin"], { env, input: nul(rest), known });
     const changed = list(must(root, ["diff-index", "--cached", "-r", ...NAMES, "HEAD"], { env }));
     const extra = changed.filter((p) => !paths.includes(p));
     if (extra.length) throw new Error(`the commit would also change files that were not selected: ${all(extra, SHOWN)}`);
@@ -269,13 +283,13 @@ function commitPaths(root, paths, files, messageFile) {
     if (lost.length) throw new Error(`the commit would miss selected files: ${all(lost, SHOWN)}`);
     if (!changed.length) return { committed: [], unchanged };
     const r = run(root, ["commit", "-q", "--cleanup=whitespace", "-F", messageFile], { env });
-    if (r.code !== 0) throw new Error(`git commit failed: ${why(r.err) || `exit code ${r.code} and no message; a hook may have refused it`}`);
+    if (r.code !== 0) throw failure("commit", r, known, "no message; a hook may have refused it");
   } finally { rmSync(tmp, { recursive: true, force: true }); }
   const committed = list(must(root, ["diff-tree", "-r", "--no-commit-id", ...NAMES, "HEAD"]));
   const refresh = run(root, ["reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: nul(committed.map((p) => `:(top,literal)${p}`)) });
   return {
     committed, unchanged,
-    warning: refresh.code === 0 ? null : `the commit was made, but git could not refresh the index (${why(refresh.err)}), so the committed files may show as changed`,
+    warning: refresh.code === 0 ? null : `the commit was made, but git could not refresh the index (${failure("reset", refresh, known).message}), so the committed files may show as changed`,
   };
 }
 
@@ -352,7 +366,7 @@ export function commitLeftovers({ runDir, cwd = process.cwd() }) {
     try { to = pushTarget(root, branch, pr); } catch { to = { remote: null, target: branch }; }
     warnings.push(...guardBase(root, { branch, ...to }, pr));
     if (!read("05-message.txt").trim()) throw new Error("the commit message in 05-message.txt is empty");
-    const made = commitPaths(root, [...chosen], files, join(runDir, "05-message.txt"));
+    const made = commitPaths(root, [...chosen], files, join(runDir, "05-message.txt"), [branch, to.target, to.remote].filter(Boolean));
     unchanged = made.unchanged;
     if (made.warning) warnings.push(made.warning);
     return finish(made.committed);
@@ -395,8 +409,8 @@ export function pushBranch({ runDir, cwd = process.cwd() }) {
   const cfg = (...a) => line(root, ["config", "--get", ...a]);
   const subs = cfg("push.recurseSubmodules") ?? (cfg("--type=bool", "submodule.recurse") === "true" ? "on-demand" : "no");
   const r = run(root, ["-c", "color.push=false", "push", "--no-follow-tags", `--recurse-submodules=${["check", "on-demand"].includes(subs) ? "check" : "no"}`, "--", remote, `refs/heads/${branch}:${ref}`], { env: unattendedEnv(root) });
-  if (r.code !== 0) throw new Error(`git push failed: ${why(r.err)}`);
-  return { remote: remote.replace(/\/\/[^/@\s]+@/, "//"), branch, target, warnings };
+  if (r.code !== 0) throw failure("push", r, { refs: [branch, target, remote] });
+  return { remote: cleanUrls(remote), branch, target, warnings };
 }
 
 // ---------------------------------------------------------------- the pull request's text
