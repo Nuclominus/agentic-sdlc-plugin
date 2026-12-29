@@ -266,7 +266,7 @@ function readPatch(out, pattern) {
       const m = /^:\d+ (\d+) \S+ (\S+) ([A-Z])\d*\t(.+)$/.exec(row);
       expect(m);
       const name = unquote(m[4]);
-      entries.push({ path: name, mode: m[1], oid: m[2], status: m[3] });
+      entries.push({ path: name, mode: m[1], oid: m[2] });
       // A type change is written as a deletion and a creation.
       pending.push(...(m[3] === "T" ? [name, name] : [name]));
     } else if (row.startsWith("diff --git ")) {
@@ -367,37 +367,42 @@ export function scanCommits({ repo, before, after }, startHead, pattern, reporte
   return { matches, offDisk: matches.filter((m) => !disk(m)), history: ours.filter((m) => !kept(m)), unread };
 }
 
-// Content that was written and is not in HEAD any more, so nobody reading the files can see it.
-function unreadUndone(root, entries, known, head, disk) {
-  const undone = entries.filter((e) => wrote(e) && known.get(e.path) !== e.oid && head.get(e.path) !== e.oid);
-  const rule = undone.find((e) => isAttributes(e.path));
+// Content the word scan cannot read, unless it is in HEAD exactly as the scope check could report it.
+function unreadUnreviewed(root, entries, { known, start, seen, head, disk }) {
+  const reviewed = ({ path, oid }) => head.get(path) === oid && seen.get(path) === oid && start.get(path) !== oid;
+  const open = entries.filter((e) => wrote(e) && known.get(e.path) !== e.oid && !reviewed(e));
+  const rule = open.find((e) => isAttributes(e.path));
   if (rule) return `a commit of this run changed git attributes: ${rule.path}`;
-  if (!undone.length) return null;
-  // Rules that were only added still apply to today's lookup; any other change may hide the filter of undone content.
-  const changed = entries.find((e) => isAttributes(e.path) && e.status !== "A")?.path
+  if (!open.length) return null;
+  // Today's rules may not be the ones this content was written under.
+  const changed = entries.find((e) => isAttributes(e.path))?.path
     ?? [...head.keys(), ...disk.keys()].find((path) => isAttributes(path) && head.get(path) !== disk.get(path));
-  if (changed) return `git attributes changed, so removed content cannot be checked for filters: ${changed}`;
-  return unreadInCommits(root, undone);
+  if (changed) return `git attributes changed, so unreviewed content cannot be checked for filters: ${changed}`;
+  return unreadInCommits(root, open);
 }
 
 /**
- * What a push would publish without a review: matching lines the commits of the run added, except those still on
- * disk that the scope check already saw (`seen`, its tree). Compared with the start commit, not the start tree:
- * work from before the start is published by this push too.
+ * What a push would publish without a review: matching lines and unread content the commits of the run added,
+ * except what is still there and the scope check could report: in its tree (`seen`) and not in the start tree.
+ * What counts as added is compared with the start commit, since a push publishes work from before the start too.
  */
-export function scanPush({ repo, after, head }, { startHead, seen }, pattern) {
+export function scanPush({ repo, after, head }, { startHead, startTree, seen }, pattern) {
   const { root } = repo;
   if (head === null) throw new Error("HEAD does not resolve");
   const { found, entries } = readCommits(repo, startHead, pattern);
   if (!entries.length) return { matches: [], unread: null };
   const known = startHead === null ? new Map() : treeFiles(root, startHead);
   const disk = treeFiles(root, after);
+  const start = isId(startTree) ? treeFiles(root, startTree) : new Map();
+  const checked = isId(seen) ? treeFiles(root, seen) : new Map();
   const published = lineLookup(root, known, found);
   const onDiskNow = lineLookup(root, disk, found);
-  const reviewed = lineLookup(root, isId(seen) ? treeFiles(root, seen) : new Map(), found);
+  const inCheck = lineLookup(root, checked, found);
+  const beforeStart = lineLookup(root, start, found);
+  const reviewed = (m) => onDiskNow(m) && inCheck(m) && !beforeStart(m);
   return {
-    matches: found.filter((m) => !published(m) && !(onDiskNow(m) && reviewed(m))),
-    unread: unreadUndone(root, entries, known, treeFiles(root, "HEAD"), disk),
+    matches: found.filter((m) => !published(m) && !reviewed(m)),
+    unread: unreadUnreviewed(root, entries, { known, start, seen: checked, head: treeFiles(root, "HEAD"), disk }),
   };
 }
 

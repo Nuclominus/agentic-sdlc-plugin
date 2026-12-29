@@ -712,7 +712,7 @@ node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" scope "docs/plans/{task_slug}" --
 
 It scans every commit up to now, reads the developer's `SECRET-HISTORY` lines from the remediation
 reports, and saves its own record as `push` in `.checkpoint/_scope.json`. From the earlier scope check
-it takes only which lines on disk security could review; anything committed later is new to it.
+it takes only what security could review: not work from before the run, nor anything committed later.
 
 Dispatch `documentation` only when the command exits 0 AND `push` is exactly `"clear"`. Otherwise:
 

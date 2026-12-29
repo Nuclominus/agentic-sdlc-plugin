@@ -1179,10 +1179,11 @@ scenario("filtered content holds the push only when it is not in HEAD any more",
   w.write(".gitattributes", "*.so filter=pointer\n");
   w.write("core.so", "x\n");
   commit(w, "library", ".gitattributes", "core.so");
-  assert.equal(pushJson(w).push, "clear", "the rule and the file are both in HEAD");
+  w.check();
+  assert.equal(pushJson(w).push, "clear", "the scope check saw the rule and the file, and both are in HEAD");
   w.write("core.so", "y\n");
   commit(w, "second version", "core.so");
-  assert.match(pushJson(w).reason, /filter.*core\.so/);
+  assert.match(pushJson(w).reason, /attributes.*\.gitattributes/);
   assert.equal(pushJson(w).push, "ask");
 });
 
@@ -1268,3 +1269,80 @@ scenario("a secret from before the start that a skipped security phase never saw
   within(w);
   assert.deepEqual(pushJson(w).entries.map((e) => e.at), ["b.txt:2"]);
 });
+
+scenario("a secret from before the start is not reviewed by a check that ran security for another reason", {}, (w) => {
+  w.write("b.txt", "one\ntoken before the start\n");
+  w.start();
+  w.write("a.txt", "token of the run\n");
+  commit(w, "all", "a.txt", "b.txt");
+  const r = w.check();
+  assert.deepEqual([r.verdict, r.secret_matches], ["sensitive", ["a.txt:1"]]);
+  assert.deepEqual([pushJson(w).push, pushJson(w).entries.map((e) => e.at)], ["ask", ["b.txt:2"]]);
+  assert.equal(pushJson(w, [], { SDLC_NONINTERACTIVE: "1" }).push, "stop");
+});
+
+const UTF16 = Buffer.from(`password = "${VALUE}"\n`, "utf16le");
+
+scenario("unread content committed after the scope check holds the push while it is in HEAD", {}, (w) => {
+  w.start();
+  small(w);
+  commit(w, "work", "a.txt");
+  within(w);
+  assert.equal(pushJson(w).push, "clear");
+  w.write("keys.txt", UTF16);
+  commit(w, "late", "keys.txt");
+  const r = pushJson(w);
+  assert.equal(r.push, "ask");
+  assert.match(r.reason, /binary.*keys\.txt/);
+  assert.equal(pushJson(w, [], { SDLC_NONINTERACTIVE: "1" }).push, "stop");
+});
+
+scenario("unread content is reviewed only as the exact file the check could report", {}, (w) => {
+  w.start();
+  w.write("logo.png", PNG);
+  commit(w, "logo", "logo.png");
+  assert.equal(pushJson(w).push, "ask", "no scope check yet");
+  w.check();
+  assert.equal(pushJson(w).push, "clear");
+  w.write("logo.png", Buffer.concat([PNG, PNG]));
+  commit(w, "new logo", "logo.png");
+  assert.match(pushJson(w).reason, /logo\.png/);
+});
+
+scenario("a binary from before the start was not reported by the check either", {}, (w) => {
+  w.write("old.bin", PNG);
+  w.start();
+  w.write("a.txt", "token\n");
+  commit(w, "all", "a.txt", "old.bin");
+  assert.equal(w.check().verdict, "sensitive");
+  assert.match(pushJson(w).reason, /old\.bin/);
+});
+
+scenario("a check whose word scan failed reviewed nothing", {}, (w) => {
+  const record = join(w.checkpointDir, "_scope.json");
+  w.start();
+  w.write("b.txt", "one\ntoken\n");
+  commit(w, "work", "b.txt");
+  const { start_head } = w.state();
+  writeFileSync(record, JSON.stringify({ ...w.state(), start_head: "a".repeat(40) }));
+  assert.equal(w.check().verdict, "unknown");
+  writeFileSync(record, JSON.stringify({ ...w.state(), start_head }));
+  assert.deepEqual(pushJson(w).entries.map((e) => e.at), ["b.txt:2"]);
+});
+
+for (const [how, change] of [["is left alone", () => {}], ["changes in the working tree", (w) => w.write(".gitattributes", "*.md text\n")]]) {
+  scenario(`undone content holds the push when a commit added attributes and the rule ${how}`, {}, (w) => {
+    w.git("config", "filter.pointer.clean", "git hash-object --stdin");
+    w.start();
+    w.write(".gitattributes", "*.so filter=pointer\n");
+    w.write("core.so", "x\n");
+    commit(w, "library", ".gitattributes", "core.so");
+    rmSync(join(w.root, "core.so"));
+    commit(w, "remove", "core.so");
+    w.check();
+    change(w);
+    const r = pushJson(w);
+    assert.equal(r.push, "ask");
+    assert.match(r.reason, /git attributes changed.*\.gitattributes/);
+  });
+}
