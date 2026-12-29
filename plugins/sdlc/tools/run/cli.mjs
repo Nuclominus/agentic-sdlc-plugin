@@ -104,7 +104,7 @@ if (!["finish", "seal-stale", "resume-check", "loop", "delta", "scope"].includes
         text = `scope: baseline ${r.start_tree ?? "—"}`;
       } else if (mode === "--history") {
         r = secretHistory({ checkpointDir, cwd });
-        text = r.problem ?? (r.entries.map((e) => `${e.at} ${e.commit}: ${e.state}`).join("\n") || "no entries");
+        text = [...r.entries.map((e) => `${e.at} ${e.commit}: ${e.state}`), ...r.problems].join("\n") || "no entries";
       } else if (mode === "--push") {
         r = answering ? answerPush({ checkpointDir, answer }) : checkPush({ checkpointDir, cwd, headless: isHeadless() });
         text = answering ? `push: answered ${r.answer}` : `push: ${r.push}  entries=${r.entries.length}  (${r.reason})`;

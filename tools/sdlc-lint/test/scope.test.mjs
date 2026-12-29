@@ -119,7 +119,7 @@ scenario("committed, uncommitted and untracked changes after the start all count
   assert.equal(w.git("status", "--porcelain"), status);
   assert.deepEqual(readdirSync(w.checkpointDir).sort(), ["_run.json", "_scope.json"]);
   const [saved] = w.state().checks;
-  assert.deepEqual(Object.keys(saved).sort(), ["action", "at", "files", "loc", "secret_history", "secret_matches", "secret_off_disk", "sensitive_files", "verdict"]);
+  assert.deepEqual(Object.keys(saved).sort(), ["action", "at", "files", "loc", "secret_history", "secret_matches", "secret_off_disk", "sensitive_files", "tree", "verdict"]);
 });
 
 scenario("deleting a sensitive file is sensitive", {}, (w) => {
@@ -1063,7 +1063,8 @@ scenario("a secret still in HEAD but gone from disk is part of the push question
   w.start();
   w.write("b.txt", `one\npassword = "${VALUE}"\n`);
   commit(w, "key", "b.txt");
-  assert.equal(pushJson(w).push, "clear", "it is on disk, where security reviews it");
+  w.check();
+  assert.equal(pushJson(w).push, "clear", "it was on disk at the scope check, where security reviews it");
   w.write("b.txt", "one\nclean\n");
   assert.deepEqual(pushJson(w).entries.map((e) => e.at), ["b.txt:2"]);
 });
@@ -1092,13 +1093,29 @@ scenario("a push check that cannot read the history or its record is not clear",
   assert.equal(pushJson(w).push, "ask");
 });
 
-scenario("a run whose baseline was never taken is told so, and its push is not held", {}, (w) => {
+scenario("without any baseline the push is not clear, and the reason does not claim a scan", {}, (w) => {
   writeFileSync(join(w.checkpointDir, "development.json"), JSON.stringify({ phase: "development", status: "completed" }));
   w.start();
-  undone(w);
+  small(w);
+  commit(w, "work", "a.txt");
+  for (const [env, push] of [[{}, "ask"], [{ SDLC_NONINTERACTIVE: "1" }, "stop"]]) {
+    const r = pushJson(w, [], env);
+    assert.equal(r.push, push);
+    assert.match(r.reason, /not scanned/);
+  }
+});
+
+scenario("with only the start commit known, every matching line of the run's commits is reported", {}, (w) => {
+  w.write("b.txt", "one\ntoken before the start\n");
+  w.start();
+  writeFileSync(join(w.checkpointDir, "_scope.json"), JSON.stringify({ ...w.state(), start_tree: null }));
+  assert.equal(pushJson(w).push, "clear", "nothing committed");
+  commit(w, "earlier work", "b.txt");
+  w.check();
   const r = pushJson(w);
-  assert.deepEqual([r.push, r.entries], ["clear", []]);
-  assert.match(r.warnings.join(), /^WARN: .*not checked/);
+  assert.deepEqual([r.push, r.entries.map((e) => e.at)], ["ask", ["b.txt:2"]]);
+  writeFileSync(join(w.checkpointDir, "_scope.json"), JSON.stringify({ ...w.state(), start_head: "a".repeat(40) }));
+  assert.match(pushJson(w).reason, /git could not/);
 });
 
 scenario("--history lists the entries and their classification without recording anything", {}, (w) => {
@@ -1138,4 +1155,116 @@ scenario("attributes changed or deleted by a commit are unknown, attributes left
   w.write(".gitattributes", "*.md text\n");
   commit(w, "restore", ".gitattributes");
   unknown(w, /attributes.*\.gitattributes/);
+});
+
+const PNG = Buffer.from([137, 80, 78, 71, 0, 0, 2, 10]);
+
+scenario("a PNG committed and kept does not hold the push, one committed and removed does", {}, (w) => {
+  w.start();
+  w.write("logo.png", PNG);
+  commit(w, "logo", "logo.png");
+  assert.equal(w.check().verdict, "unknown");
+  assert.equal(pushJson(w).push, "clear");
+  rmSync(join(w.root, "logo.png"));
+  commit(w, "no logo", "logo.png");
+  const r = pushJson(w);
+  assert.equal(r.push, "ask");
+  assert.match(r.reason, /binary.*logo\.png/);
+  assert.equal(pushJson(w, [], { SDLC_NONINTERACTIVE: "1" }).push, "stop");
+});
+
+scenario("filtered content holds the push only when it is not in HEAD any more", {}, (w) => {
+  w.git("config", "filter.pointer.clean", "git hash-object --stdin");
+  w.start();
+  w.write(".gitattributes", "*.so filter=pointer\n");
+  w.write("core.so", "x\n");
+  commit(w, "library", ".gitattributes", "core.so");
+  assert.equal(pushJson(w).push, "clear", "the rule and the file are both in HEAD");
+  w.write("core.so", "y\n");
+  commit(w, "second version", "core.so");
+  assert.match(pushJson(w).reason, /filter.*core\.so/);
+  assert.equal(pushJson(w).push, "ask");
+});
+
+for (const [how, change] of [
+  ["changed by a commit", (w) => { w.write(".gitattributes", "*.md text\n"); commit(w, "rules", ".gitattributes"); }],
+  ["changed on disk", (w) => w.write(".gitattributes", "*.md text\n")],
+  ["deleted by a commit", (w) => { rmSync(join(w.root, ".gitattributes")); commit(w, "rules", ".gitattributes"); }],
+]) {
+  scenario(`undone content under attributes ${how} holds the push`, {}, (w) => {
+    w.git("config", "filter.pointer.clean", "git hash-object --stdin");
+    w.write(".gitattributes", "*.so filter=pointer\n");
+    commit(w, "attributes", ".gitattributes");
+    w.start();
+    w.write("core.so", "x\n");
+    commit(w, "add", "core.so");
+    rmSync(join(w.root, "core.so"));
+    commit(w, "remove", "core.so");
+    change(w);
+    const r = pushJson(w);
+    assert.equal(r.push, "ask");
+    assert.match(r.reason, /attributes.*\.gitattributes/);
+  });
+}
+
+scenario("approving unread history holds for that HEAD only", {}, (w) => {
+  w.start();
+  w.write("one.bin", PNG);
+  commit(w, "add", "one.bin");
+  rmSync(join(w.root, "one.bin"));
+  commit(w, "remove", "one.bin");
+  assert.equal(pushJson(w).push, "ask");
+  assert.equal(pushJson(w, ["--answer", "push"]).status, 0);
+  assert.equal(pushJson(w).push, "clear");
+  assert.match(pushJson(w).reason, /push anyway/);
+  assert.equal(pushJson(w, [], { SDLC_NONINTERACTIVE: "1" }).push, "clear");
+  small(w);
+  commit(w, "more", "a.txt");
+  assert.equal(pushJson(w).push, "ask");
+});
+
+scenario("a HEAD that does not resolve is never approved", {}, (w) => {
+  w.start();
+  w.git("symbolic-ref", "HEAD", "refs/heads/gone");
+  for (let i = 0; i < 2; i++) {
+    assert.equal(pushJson(w).push, "ask");
+    assert.equal(pushJson(w, ["--answer", "push"]).status, 0);
+  }
+  assert.equal(pushJson(w).push, "ask");
+});
+
+scenario("a secret from before the start, committed and then removed during the run, holds the push", {}, (w) => {
+  w.write("b.txt", `one\npassword = "${VALUE}"\n`);
+  w.write("old.bin", PNG);
+  w.start();
+  commit(w, "earlier work", "b.txt", "old.bin");
+  w.write("b.txt", "one\n");
+  commit(w, "remove", "b.txt");
+  assert.deepEqual(pushJson(w).entries.map((e) => e.at), ["b.txt:2"]);
+  rmSync(join(w.root, "old.bin"));
+  commit(w, "remove binary", "old.bin");
+  assert.match(pushJson(w).reason, /old\.bin/);
+});
+
+scenario("a secret committed after the scope check holds the push, also when it is on disk", {}, (w) => {
+  w.start();
+  w.write("b.txt", "one\ntoken reviewed\n");
+  commit(w, "work", "b.txt");
+  w.check();
+  assert.equal(pushJson(w).push, "clear");
+  w.write("b.txt", `zero\none\ntoken reviewed\npassword = "${VALUE}"\n`);
+  commit(w, "late", "b.txt");
+  const [entry, ...rest] = pushJson(w).entries;
+  assert.deepEqual([entry.at, rest], ["b.txt:4", []]);
+  report(w, `SECRET-HISTORY b.txt:4 ${entry.commit}: harmless`);
+  assert.equal(pushJson(w).push, "clear");
+});
+
+scenario("a secret from before the start that a skipped security phase never saw holds the push once committed", {}, (w) => {
+  w.write("b.txt", "one\ntoken\n");
+  w.start();
+  small(w);
+  commit(w, "all", "a.txt", "b.txt");
+  within(w);
+  assert.deepEqual(pushJson(w).entries.map((e) => e.at), ["b.txt:2"]);
 });

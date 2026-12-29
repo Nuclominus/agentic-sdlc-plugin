@@ -711,14 +711,14 @@ node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" scope "docs/plans/{task_slug}" --
 ```
 
 It scans every commit up to now, reads the developer's `SECRET-HISTORY` lines from the remediation
-reports, and saves its own record as `push` in `.checkpoint/_scope.json`. It does not rely on the
-earlier scope check, so that one cannot be stale here. Print each `warnings` entry verbatim.
+reports, and saves its own record as `push` in `.checkpoint/_scope.json`. From the earlier scope check
+it takes only which lines on disk security could review; anything committed later is new to it.
 
 Dispatch `documentation` only when the command exits 0 AND `push` is exactly `"clear"`. Otherwise:
 
 - **Interactive** → `AskUserQuestion`: give `reason` (or that the command failed) and each entry that is
-  not `harmless` as path, line and commit (at most 20, plus the total); say that a push publishes them
-  and that a real key must be rotated. Options, in this order: **Stop here**, **Push anyway**. Record it:
+  not `harmless` as path, line and commit (at most 20, plus the total), and each `problems` entry as
+  history that could not be read; say that a push publishes all of it and that a real key must be rotated. Options, in this order: **Stop here**, **Push anyway**. Record it:
   `node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" scope "docs/plans/{task_slug}" --push --answer push|stop`
   (if that fails, print its error and still act on the answer). Push anyway → dispatch `documentation`.
 - **Headless**, or the user chose **Stop here** → print `⛔ Push check: {reason}. Nothing was pushed.`,

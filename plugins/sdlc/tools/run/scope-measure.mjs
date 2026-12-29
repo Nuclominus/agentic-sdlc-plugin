@@ -34,13 +34,20 @@ function headCommit(root) {
   try { return git(root, ["rev-parse", "--verify", "-q", "HEAD^{commit}"]).trim() || null; } catch { return null; }
 }
 
-/** The tree and commit a run starts from, or null when git cannot give the tree. */
+/** The tree and commit a run starts from; each is null when git cannot give it. */
 export function takeBaseline(cwd) {
   try {
     const { root } = openRepo(cwd);
-    const tree = snapshotTree(root);
-    return tree && { tree, head: headCommit(root) };
-  } catch { return null; }
+    return { tree: snapshotTree(root), head: headCommit(root) };
+  } catch { return { tree: null, head: null }; }
+}
+
+/** The repository as it is now, for checkPush. Throws when git cannot snapshot it. */
+export function currentState(cwd) {
+  const repo = openRepo(cwd);
+  const after = snapshotTree(repo.root);
+  if (!after) throw new Error("no snapshot");
+  return { repo, after, head: headCommit(repo.root) };
 }
 
 function parseNumstat(out) {
@@ -259,7 +266,7 @@ function readPatch(out, pattern) {
       const m = /^:\d+ (\d+) \S+ (\S+) ([A-Z])\d*\t(.+)$/.exec(row);
       expect(m);
       const name = unquote(m[4]);
-      entries.push({ path: name, mode: m[1], oid: m[2] });
+      entries.push({ path: name, mode: m[1], oid: m[2], status: m[3] });
       // A type change is written as a deletion and a creation.
       pending.push(...(m[3] === "T" ? [name, name] : [name]));
     } else if (row.startsWith("diff --git ")) {
@@ -322,25 +329,31 @@ function unreadInCommits(root, entries) {
   return nul && `a commit of this run holds binary content: ${nul}`;
 }
 
+function readCommits({ root, pathspec }, startHead, pattern) {
+  if (startHead !== null && !isId(startHead)) throw new Error("the commit at the start of the run is not recorded");
+  const range = startHead === null ? "HEAD" : `${startHead}..HEAD`;
+  return readPatch(git(root, [...LOG, "--end-of-options", range, ...pathspec]), pattern);
+}
+
+const wrote = (e) => !/^0+$/.test(e.oid);
+const isAttributes = (path) => /(^|\/)\.gitattributes$/i.test(path);
+
 /**
  * The same over every commit of the run, since a push publishes what a later commit removed.
  * `history` is what no judged version holds any more; `reported` is what scanVersions found.
  */
 export function scanCommits({ repo, before, after }, startHead, pattern, reported) {
-  const { root, pathspec } = repo;
+  const { root } = repo;
   const none = { matches: [], offDisk: [], history: [], unread: null };
   if (startHead === null && headCommit(root) === null) return none;
-  if (startHead !== null && !isId(startHead)) throw new Error("the commit at the start of the run is not recorded");
-  const range = startHead === null ? "HEAD" : `${startHead}..HEAD`;
-  const { found, entries } = readPatch(git(root, [...LOG, "--end-of-options", range, ...pathspec]), pattern);
-
+  const { found, entries } = readCommits(repo, startHead, pattern);
   if (!entries.length) return none;
 
   // Work from before the start may be committed during the run, so its content is not this run's.
   const old = treeFiles(root, before);
-  const written = entries.filter((e) => !/^0+$/.test(e.oid) && old.get(e.path) !== e.oid);
+  const written = entries.filter((e) => wrote(e) && old.get(e.path) !== e.oid);
   // Filters are looked up with today's attributes, which say nothing about content written under other ones.
-  const attributes = entries.find((e) => /(^|\/)\.gitattributes$/i.test(e.path));
+  const attributes = entries.find((e) => isAttributes(e.path));
   const unread = attributes ? `a commit of this run changed git attributes: ${attributes.path}` : unreadInCommits(root, written);
   const wasThere = lineLookup(root, old, found);
   const ours = found.filter((m) => !wasThere(m));
@@ -352,6 +365,40 @@ export function scanCommits({ repo, before, after }, startHead, pattern, reporte
   const listed = (m) => reported.some((r) => r.path === m.path && r.text === m.text);
   const matches = ours.filter((m) => kept(m) && !listed(m));
   return { matches, offDisk: matches.filter((m) => !disk(m)), history: ours.filter((m) => !kept(m)), unread };
+}
+
+// Content that was written and is not in HEAD any more, so nobody reading the files can see it.
+function unreadUndone(root, entries, known, head, disk) {
+  const undone = entries.filter((e) => wrote(e) && known.get(e.path) !== e.oid && head.get(e.path) !== e.oid);
+  const rule = undone.find((e) => isAttributes(e.path));
+  if (rule) return `a commit of this run changed git attributes: ${rule.path}`;
+  if (!undone.length) return null;
+  // Rules that were only added still apply to today's lookup; any other change may hide the filter of undone content.
+  const changed = entries.find((e) => isAttributes(e.path) && e.status !== "A")?.path
+    ?? [...head.keys(), ...disk.keys()].find((path) => isAttributes(path) && head.get(path) !== disk.get(path));
+  if (changed) return `git attributes changed, so removed content cannot be checked for filters: ${changed}`;
+  return unreadInCommits(root, undone);
+}
+
+/**
+ * What a push would publish without a review: matching lines the commits of the run added, except those still on
+ * disk that the scope check already saw (`seen`, its tree). Compared with the start commit, not the start tree:
+ * work from before the start is published by this push too.
+ */
+export function scanPush({ repo, after, head }, { startHead, seen }, pattern) {
+  const { root } = repo;
+  if (head === null) throw new Error("HEAD does not resolve");
+  const { found, entries } = readCommits(repo, startHead, pattern);
+  if (!entries.length) return { matches: [], unread: null };
+  const known = startHead === null ? new Map() : treeFiles(root, startHead);
+  const disk = treeFiles(root, after);
+  const published = lineLookup(root, known, found);
+  const onDiskNow = lineLookup(root, disk, found);
+  const reviewed = lineLookup(root, isId(seen) ? treeFiles(root, seen) : new Map(), found);
+  return {
+    matches: found.filter((m) => !published(m) && !(onDiskNow(m) && reviewed(m))),
+    unread: unreadUndone(root, entries, known, treeFiles(root, "HEAD"), disk),
+  };
 }
 
 const byPlace = (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : a.line - b.line);

@@ -2482,6 +2482,7 @@ test("nothing is pushed until the push check is clear", () => {
   assert.ok(push.includes('scope "docs/plans/{task_slug}" --push --answer push|stop'));
   assert.match(push, /only when[^]*exits 0[^]*`push` is exactly `"clear"`/);
   assert.match(push, /every commit up to now/);
+  assert.match(push, /`problems` entry[^]*could not be read/);
   assert.match(push, /record as `push` in `\.checkpoint\/_scope\.json`/);
   assert.ok(push.indexOf("**Stop here**") > 0 && push.indexOf("**Stop here**") < push.indexOf("**Push anyway**"));
   assert.match(push, /rotated/);
