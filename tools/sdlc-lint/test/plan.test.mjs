@@ -2600,3 +2600,15 @@ test("the orchestrator reports a rejected push outside docs repo mode", () => {
   assert.match(after, /also after a `PUSH_BLOCKED` return/);
   assert.match(after, /final summary/);
 });
+
+test("a missing gh is no lookup failure where the GitHub MCP tool can create the pull request", () => {
+  const steps = writerSteps();
+  const lookup = between(steps, "gh pr view --json state,url,body", "2. Write two files");
+  assert.match(lookup, /`gh` is not installed[^]*`mcp__github__create_pull_request` is available[^]*go on as if there is no PR/);
+  assert.match(lookup, /any other failure[^]*stop here/i);
+  assert.ok(lookup.indexOf("not installed") < lookup.search(/any other failure/i));
+  const create = steps.slice(steps.indexOf("**Otherwise**"));
+  assert.match(create, /refuses because an open PR for the branch exists, do not retry[^]*`PR_URL`[^]*the "PR creation failed" form/);
+  assert.ok(steps.indexOf("push-branch") < steps.indexOf("**Otherwise**"), "the push, and the check before it, come first either way");
+  assert.match(agentText("document-writer"), /^tools: \[.*mcp__github__create_pull_request/m);
+});

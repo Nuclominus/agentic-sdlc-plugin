@@ -65,8 +65,9 @@ node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" leftovers "docs/plans/{task_slug}
 
 2. **Find the PR and commit the run's leftover files** (not in docs repo mode), after your last edit:
    1. `gh pr view --json state,url,body,headRefName,baseRefName > "docs/plans/{task_slug}/05-pr.json"`.
-      The error "no pull requests found" means there is no PR. On any other failure stop here: return
-      the "PR creation failed" form with that reason.
+      The error "no pull requests found" means there is no PR. If `gh` is not installed (command not
+      found) and `mcp__github__create_pull_request` is available, go on as if there is no PR.
+      On any other failure stop here: return the "PR creation failed" form with that reason.
    2. Write two files in `docs/plans/{task_slug}/`. `05-paths.txt`: every path a phase report (not a
       plan) names as created, changed, renamed or deleted, one per line, unquoted. `05-message.txt`: a
       commit message in the project's format that says what the change does.
@@ -102,6 +103,8 @@ node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" leftovers "docs/plans/{task_slug}
    **Otherwise** (another state, or no PR) → create the PR:
    - Prefer `mcp__github__create_pull_request` if the GitHub MCP is available.
    - Fall back to `gh pr create` via Bash if not.
+   - If GitHub refuses because an open PR for the branch exists, do not retry: return that PR's URL as
+     `PR_URL` when the refusal carries it, otherwise the "PR creation failed" form with the reason.
    - If neither is available: print the PR description to stdout and instruct the user to create the PR manually.
 
 4. **Write the PR description** using the template below.
