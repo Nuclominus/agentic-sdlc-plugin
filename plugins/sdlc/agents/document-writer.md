@@ -132,8 +132,10 @@ Only when your per-call context carries `docs_repo_rules` (with `docs_repo_branc
   When `state` is `OPEN`:
   1. Push the code branch with `git -C "<worktree>" push origin <docs_repo_branch>` (never the
      submodule, never the base branch). **If the push is rejected**, skip steps 2 and 3, return
-     that PR's `url` as `PR_URL`, and add the lines `PUSH_REJECTED: <reason>` (git's reason) and
-     `FAILURE_REASON: code branch push rejected: <reason>`.
+     that PR's `url` as `PR_URL`, and add the lines `PUSH_REJECTED: <reason>` and
+     `FAILURE_REASON: code branch push rejected: <reason>`. The reason is the
+     exit code and git's own status, such as `[rejected] (non-fast-forward)` or `[remote rejected]
+     (hook declined)`. Copy no other output: a hook or a remote can print a secret.
   2. Regenerate the body from every run in `docs_repo_runs` (read each
      `"<worktree>/docs/plans/<run>/"` that exists) into
      `"<worktree>/docs/plans/{task_slug}/05-pr.md"` and apply it with

@@ -10,4 +10,4 @@ export {
   recordRound, recordAnswer, prepareDelta, readLoops, snapshotTree,
 } from "../../../plugins/sdlc/tools/run/loop.mjs";
 export { startScope, judgeScope, checkScope, answerScope, secretHistory, checkPush, answerPush } from "../../../plugins/sdlc/tools/run/scope.mjs";
-export { cleanUrls, mergeBody, repoId } from "../../../plugins/sdlc/tools/run/publish.mjs";
+export { mergeBody, repoId } from "../../../plugins/sdlc/tools/run/publish.mjs";

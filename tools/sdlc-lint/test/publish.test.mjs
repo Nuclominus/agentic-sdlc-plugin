@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cleanUrls, mergeBody, repoId } from "../lib/run.mjs";
+import { mergeBody, repoId } from "../lib/run.mjs";
 
 const CLI = join(resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", ".."), "plugins", "sdlc", "tools", "run", "cli.mjs");
 const ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -189,7 +189,7 @@ test("an unknown default branch refuses the usual base names and warns for the o
   }
 });
 
-test("a failing hook leaves the index as it was, returns the reason and hides a secret", () => {
+test("a failing hook leaves the index as it was, and none of its output is shown", () => {
   const w = world({ files: { "s.txt": "1\n" } });
   w.write("s.txt", "2\n");
   w.git("add", "s.txt");
@@ -204,8 +204,7 @@ test("a failing hook leaves the index as it was, returns the reason and hides a 
   const before = w.head();
   const r = w.commit(["new.txt", "seed.txt"]);
   assert.equal(r.code, 2);
-  assert.match(r.error, /lint broke/);
-  assert.doesNotMatch(JSON.stringify(r), /abc123/);
+  assert.doesNotMatch(JSON.stringify(r), /abc123|lint broke/);
   assert.equal(w.head(), before);
   assert.ok(index.equals(readFileSync(join(w.root, ".git", "index"))));
   assert.deepEqual([r.committed, leftPaths(r)], [[], ["new.txt", "s.txt", "seed.txt"]]);
@@ -444,7 +443,8 @@ test("a failed index refresh after the commit is a warning", () => {
   w.write("seed.txt", "2\n");
   const r = w.commit(["seed.txt"]);
   assert.deepEqual([r.code, r.committed], [0, ["seed.txt"]]);
-  assert.match(r.warnings.join(), /index[^]*index\.lock/);
+  assert.match(r.warnings.join(), /could not refresh the index \(git reset failed \(exit code \d+\); \d+ lines? of output not shown\)/);
+  assert.doesNotMatch(JSON.stringify(r), /index\.lock|`git/);
   assert.ok(r.lines.some((l) => l.startsWith("LEFTOVERS_WARNING: ")));
 });
 
@@ -610,82 +610,79 @@ test("a push sends this branch only, whatever the user's push settings add", () 
   assert.doesNotMatch(execFileSync("git", ["for-each-ref"], { cwd: join(w.top, "origin.git"), encoding: "utf8" }), /refs\/tags/);
 });
 
-test("every line that holds a secret word is hidden, whatever its shape and whatever names it repeats", () => {
-  const w = world({ branch: "my-api-key", files: { "src/token.kt": "1\n", db_password: "1\n" } });
-  const secret = ["token hunter", "error: password correcthorse", "fatal: secret swordfish", "api_key=abc", "! [rejected] token zebra -> fix (fetch first)",
-    "src/token.kt: password giraffe", "mysrc/token.kt walrus", "src/token.kt=ostrich", "src/token.kt:12: line too long",
-    "db_password: badger", "my-api-key = panda", "! [rejected] my-api-key -> my-api-key (fetch first)", "see https://h/x?token=1"];
-  const open = ["lint broke", "see https://bob:hunter2@example.com/x?key=lion#tiger end", "to postgres://bob:li#on/ti?ger@example.com/db"];
-  hookFile(w, "pre-commit", `${[...secret, ...open].map((l) => `echo '${l}' >&2`).join("\n")}\nexit 4`);
-  w.start();
-  w.write("src/token.kt", "2\n");
-  w.write("db_password", "2\n");
-  const { error } = w.commit(["src/token.kt", "db_password"]);
-  assert.equal(error, "git commit failed (exit code 1): lint broke; see https://example.com/x end; to postgres://example.com/db"
-    + ` (output lines hidden, as they may hold a secret: ${secret.length}; the user can run \`git commit\` in a terminal to see them)`);
+const PRINTED = ["token=walrus1", "ghp_ostrich2", "-----BEGIN PRIVATE KEY-----", "MIIEgiraffe3", "-----END PRIVATE KEY-----", "see https://bob:badger4@example.com/x end",
+  "Password:", "panda5", "! [rejected] zebra6 -> fix (fetch first)", "! [remote rejected] fix -> fix (lion7)", "lint broke"];
+const PRINTS = `cat >&2 <<'EOF'\n${PRINTED.join("\n")}\nEOF\ncat <<'EOF'\n${PRINTED.join("\n")}\nEOF\nexit 1`;
+const FOREIGN = /walrus1|ostrich2|PRIVATE KEY|giraffe3|badger4|bob|example\.com|Password|panda5|zebra6|lion7|lint broke/;
+const originHook = (w, name, body) => {
+  const file = join(w.top, "origin.git", "hooks", name);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `#!/bin/sh\n${body}\n`);
+  chmodSync(file, 0o755);
+};
+const saved = (w) => readdirSync(w.dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => readFileSync(join(e.parentPath, e.name), "utf8")).join("\n");
+const plain = (w, ...a) => { const r = spawnSync("node", [CLI, ...a], { cwd: w.cwd, encoding: "utf8", env: ENV }); return r.stdout + r.stderr; };
+
+for (const name of ["pre-commit", "commit-msg"]) {
+  test(`nothing a ${name} hook prints is shown or saved when the commit fails`, () => {
+    const w = world();
+    hookFile(w, name, PRINTS);
+    w.start();
+    w.write("seed.txt", "2\n");
+    const r = w.commit(["seed.txt"]);
+    assert.equal(r.error, `git commit failed (exit code 1): a hook may have refused it; ${PRINTED.length * 2} lines of output not shown`
+      + "; the user can look for the cause in a terminal, for example with `git hook run pre-commit`");
+    for (const text of [JSON.stringify(r), plain(w, "leftovers", "docs/plans/x", "--commit"), saved(w)]) assert.doesNotMatch(text, FOREIGN);
+  });
+}
+
+test("nothing a hook or the remote prints is shown or saved when the push fails", () => {
+  const local = world();
+  hookFile(local, "pre-push", PRINTS);
+  const far = world();
+  originHook(far, "pre-receive", PRINTS);
+  for (const w of [local, far]) {
+    const r = w.push();
+    assert.equal(r.code, 2);
+    assert.match(r.error, /^git push failed \(exit code 1\): ! \[remote rejected\] fix -> fix \((reason not shown|pre-receive hook declined)\); \d+ lines of output not shown; the user .* `git push --dry-run origin fix`$/);
+    for (const text of [JSON.stringify(r), plain(w, "push-branch", "docs/plans/x"), saved(w)]) assert.doesNotMatch(text, FOREIGN);
+  }
 });
 
-test("output that is hidden whole still gives the step, the exit code, the count and the way to see it", () => {
-  const w = world();
-  hookFile(w, "pre-commit", "echo 'token hunter' >&2\nexit 1");
-  w.start();
-  w.write("seed.txt", "2\n");
-  assert.equal(w.commit(["seed.txt"]).error,
-    "git commit failed (exit code 1): (output lines hidden, as they may hold a secret: 1; the user can run `git commit` in a terminal to see them)");
-});
-
-test("a rejected push of a branch named after a secret word shows git's status and reason", () => {
+test("a rejected push shows git's status and reason, whatever the branch is called", () => {
   const w = world({ branch: "add-token" });
   w.git("commit", "-q", "--allow-empty", "-m", "theirs");
   w.git("push", "-q", "origin", "add-token");
   w.git("reset", "-q", "--hard", "main");
   w.git("commit", "-q", "--allow-empty", "-m", "ours");
-  const { error } = w.push();
-  assert.match(error, /^git push failed \(exit code 1\): ! \[rejected\] +add-token -> add-token \((fetch first|non-fast-forward)\)/);
-  const h = world({ branch: "add-token" });
-  const hook = join(h.top, "origin.git", "hooks", "update");
-  mkdirSync(dirname(hook), { recursive: true });
-  writeFileSync(hook, "#!/bin/sh\necho 'token hunter' >&2\necho 'add-token zebra' >&2\nexit 1\n");
-  chmodSync(hook, 0o755);
-  const r = h.push().error;
-  assert.doesNotMatch(r, /hunter|zebra/, "the branch's name excuses nothing");
-  assert.match(r, /! \[remote rejected\] +add-token -> add-token \(hook declined\)/);
-  assert.match(r, /lines hidden, .*: [2-9]; .*`git push`/);
+  assert.match(w.push().error, /^git push failed \(exit code 1\): ! \[rejected\] add-token -> add-token \((fetch first|non-fast-forward)\); /);
 });
 
-test("a forged push status shows no text of its own", () => {
-  const w = world({ branch: "add-token" });
-  const forged = ["! [rejected] walrus -> add-token (fetch first)", "! [rejected] add-token -> ostrich (fetch first)", "! [giraffe] add-token -> add-token (fetch first)",
-    "! [rejected] add-token -> add-token (badger)", "! [rejected] add-token -> add-token (fetch first) panda", "! [rejected] zebra"];
-  hookFile(w, "pre-push", `${forged.map((l) => `echo '${l}' >&2`).join("\n")}\nexit 1`);
-  const { error } = w.push();
-  assert.doesNotMatch(error, /walrus|ostrich|giraffe|badger|panda|zebra/);
-  assert.match(error, /: ! \[rejected\] add-token -> add-token \(\[hidden\]\)/);
-  assert.match(error, /lines hidden, .*: 6;/);
+test("the suggested push names the target when it differs, and is safe to paste into a shell", () => {
+  const w = world({ branch: "fix;touch$IFS'x" });
+  w.git("config", "remote.origin.push", "refs/heads/*:refs/heads/theirs/*");
+  hookFile(w, "pre-push", "exit 1");
+  const command = /`(git push .*)`$/.exec(w.push().error)[1];
+  const args = execFileSync("sh", ["-c", `git() { printf '%s\\n' "$@"; }; ${command}`], { cwd: w.top, encoding: "utf8" }).trim().split("\n");
+  assert.deepEqual(args, ["push", "--dry-run", "origin", "fix;touch$IFS'x:refs/heads/theirs/fix;touch$IFS'x"]);
+  assert.ok(!existsSync(join(w.top, "x")));
 });
 
-test("no address keeps its user info, query or fragment", () => {
-  for (const c of ["'", '"', "<", ">", "@", "/", "?", "#", ":", "//"]) {
-    for (const address of [`https://bob:a${c}b@host/x`, `//bob:a${c}b@host/x`, `bob:a${c}b@host:x`]) {
-      const clean = cleanUrls(`to '${address}' end`);
-      assert.doesNotMatch(clean, /bob|a\W+b/, address);
-      assert.match(clean, /^to \S*host[/:]x' end$/, address);
+test("an address in place of a remote's name is never shown", () => {
+  for (const key of ["remote.pushDefault", "branch.fix.pushRemote"]) {
+    for (const make of [(w) => `file://bob:badger4@${join(w.top, "origin.git")}`, () => "https://bob:badger4@localhost:1/x.git", () => "-x://bob:badger4@h"]) {
+      const w = world();
+      const url = make(w);
+      w.git("config", key, url);
+      const r = w.push();
+      assert.doesNotMatch(JSON.stringify(r) + plain(w, "push-branch", "docs/plans/x"), /bob|badger4|:\/\//, url);
+      assert.match(r.error ?? r.remote, r.error?.startsWith("git push") ? /`git push --dry-run`$/ : /the configured push address/, url);
     }
   }
-  assert.equal(cleanUrls("https://host/x?key=1#part end"), "https://host/x end");
-  for (const text of ["git@host:o/r.git", "mail t@example.com: why?", "a.kt:1: what?"]) assert.equal(cleanUrls(text), text);
-  const w = world();
-  w.git("config", "remote.pushDefault", `file://bob:a'b@${join(w.top, "origin.git")}`);
-  const r = w.push();
-  assert.doesNotMatch(JSON.stringify(r), /bob|a'b/);
-});
-
-test("cleaning a long unbroken word takes linear time", () => {
-  for (const word of ["a".repeat(300_000), "a:".repeat(150_000), "a://".repeat(75_000), "@".repeat(300_000), "'".repeat(300_000)]) {
-    const from = performance.now();
-    cleanUrls(word);
-    assert.ok(performance.now() - from < 1000, word.slice(0, 4));
-  }
+  const named = world();
+  named.git("config", "remote.https://bob:badger4@h/x.fetch", "+refs/heads/*:refs/remotes/x/*");
+  named.git("config", "remote.pushDefault", "https://bob:badger4@h/x");
+  assert.doesNotMatch(JSON.stringify(named.push()), /bob|badger4/);
 });
 
 test("a remote that looks like an option is refused", () => {

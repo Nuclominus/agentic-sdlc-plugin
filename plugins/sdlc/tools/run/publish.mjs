@@ -7,7 +7,6 @@ import { spawnSync } from "node:child_process";
 import { TREE_ID, runIdentity } from "./loop.mjs";
 import { scopeBaseline } from "./scope.mjs";
 import { unattendedEnv } from "../land/git.mjs";
-import { SECRET_WORDS } from "../resolve/skiprules.mjs";
 
 export const LEFTOVERS_FILE = "_leftovers.json";
 const OWN_FILE = "05-own.txt";
@@ -18,44 +17,29 @@ const PINNED = ["-c", "core.fsmonitor=false", "-c", "color.ui=false"];
 
 function run(cwd, args, { input, env } = {}) {
   const r = spawnSync("git", [...PINNED, ...args], { cwd, input, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: env ? { ...process.env, ...env } : process.env });
-  return { code: r.error ? -1 : r.status ?? -1, out: r.stdout ?? "", err: r.error ? r.error.message : `${r.stderr ?? ""}\n${r.stdout ?? ""}` };
+  return { code: r.error ? -1 : r.status ?? -1, out: r.stdout ?? "", printed: `${r.stdout ?? ""}\n${r.stderr ?? ""}`.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) };
 }
 const list = (out) => out.split("\0").filter(Boolean);
 const nul = (paths) => paths.map((p) => `${p}\0`).join("");
 
-// A hook or a remote can print a credential, and this text reaches reports: unknown text is hidden, never judged.
-const HIDDEN = "[hidden]";
-const SECRET = new RegExp(SECRET_WORDS, "i");
+// A hook, a remote or git itself can print a credential, and this text reaches reports: none of it is ever shown.
 const PUSH_STATUS = /^! \[(rejected|remote rejected|remote failure)\]\s+(\S+) -> (\S+) \((.*)\)$/;
 const PUSH_REASONS = new Set(["non-fast-forward", "fetch first", "needs force", "already exists", "stale info", "remote ref updated since checkout",
   "new shallow roots not allowed", "shallow update not allowed", "atomic push failed", "remote failed to report status", "hook declined", "pre-receive hook declined",
   "proc-receive failed to report status", "failed to update ref", "failed to update refs", "transaction failed to start", "unpacker error", "bad pack",
   "missing necessary objects", "branch is currently checked out", "deny updating a hidden ref", "funny refname"]);
 
-function cleanUrl(url) {
-  const at = url.lastIndexOf("@");
-  const hasUser = at >= 0 && /:|\/\//.test(url.slice(0, at));
-  if (!hasUser && !url.includes("//")) return url;
-  const scheme = /^['"(<]*(?:[a-z][\w+.-]*:)?\/\//i.exec(url)?.[0] ?? "";
-  return (hasUser ? scheme + url.slice(at + 1) : url).replace(/[?#][^]*$/, "");
+function pushStatus(printed, branch, target) {
+  const [, word, , , reason] = printed.map((l) => PUSH_STATUS.exec(l)).findLast((m) => m?.[2] === branch && m[3] === target) ?? [];
+  return word && `! [${word}] ${branch} -> ${target} (${PUSH_REASONS.has(reason) ? reason : "reason not shown"})`;
 }
-export const cleanUrls = (text) => text.replace(/\S+/g, cleanUrl);
-
-function shown(text, pushed) {
-  const [, word, from, to, reason] = PUSH_STATUS.exec(text) ?? [];
-  if (word && from === pushed?.branch && to === pushed.target) return `! [${word}] ${from} -> ${to} (${PUSH_REASONS.has(reason) ? reason : HIDDEN})`;
-  return text.startsWith("! [") || SECRET.test(text) ? HIDDEN : cleanUrls(text);
+function failure(step, r, { cause, status, command } = {}) {
+  const unseen = r.printed.length - (status ? 1 : 0);
+  return new Error([`git ${step} failed (${r.code < 0 ? "it did not run to its end" : `exit code ${r.code}`})${status || cause ? `: ${status || cause}` : ""}`,
+    unseen && `${unseen} line${unseen === 1 ? "" : "s"} of output not shown`,
+    command && `the user can look for the cause in a terminal, for example with \`${command}\``].filter(Boolean).join("; "));
 }
-/** Always names the step and the exit code, because the output itself may be hidden or empty. */
-function failure(step, r, { pushed, silent = "no message" } = {}) {
-  const lines = r.err.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/^hint:/.test(l)).map((l) => shown(l, pushed));
-  const hidden = lines.filter((l) => l === HIDDEN || l.endsWith(`(${HIDDEN})`)).length;
-  const open = lines.filter((l) => l !== HIDDEN);
-  // The status of a refused ref comes first, so a long hook output cannot push it out.
-  const text = [...open.filter((l) => l.startsWith("! ")), ...open.filter((l) => !l.startsWith("! ")).slice(-10)].join("; ").slice(0, 1000);
-  const note = hidden ? `(output lines hidden, as they may hold a secret: ${hidden}; the user can run \`git ${step}\` in a terminal to see them)` : "";
-  return new Error(`git ${step} failed (exit code ${r.code}): ${[text, note].filter(Boolean).join(" ") || silent}`);
-}
+const quoted = (word) => (/^[\w./:@+-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`);
 function must(cwd, args, opts) {
   const r = run(cwd, args, opts);
   if (r.code !== 0) throw failure(args.find((a, i) => !a.startsWith("-") && args[i - 1] !== "-c"), r);
@@ -281,7 +265,7 @@ function commitPaths(root, paths, files, messageFile) {
     if (lost.length) throw new Error(`the commit would miss selected files: ${all(lost, SHOWN)}`);
     if (!changed.length) return { committed: [], unchanged };
     const r = run(root, ["commit", "-q", "--cleanup=whitespace", "-F", messageFile], { env });
-    if (r.code !== 0) throw failure("commit", r, { silent: "no message; a hook may have refused it" });
+    if (r.code !== 0) throw failure("commit", r, { cause: "a hook may have refused it", command: "git hook run pre-commit" });
   } finally { rmSync(tmp, { recursive: true, force: true }); }
   const committed = list(must(root, ["diff-tree", "-r", "--no-commit-id", ...NAMES, "HEAD"]));
   const refresh = run(root, ["reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: nul(committed.map((p) => `:(top,literal)${p}`)) });
@@ -376,6 +360,8 @@ export function commitLeftovers({ runDir, cwd = process.cwd() }) {
 
 // ---------------------------------------------------------------- the push
 
+const ADDRESS = "the configured push address";
+
 function pushTarget(root, branch, pr) {
   const cfg = (key) => line(root, ["config", "--get", key]);
   const tracked = cfg(`branch.${branch}.remote`);
@@ -383,9 +369,10 @@ function pushTarget(root, branch, pr) {
   const own = cfg(`branch.${branch}.pushRemote`);
   const remote = own ?? cfg("remote.pushDefault") ?? upstream ?? "origin";
   const known = (line(root, ["remote"]) ?? "").split(/\r?\n/).includes(remote);
-  if (!known && (remote.startsWith("-") || !/[:/\\]/.test(remote))) throw new Error(`no usable remote: '${cleanUrl(remote)}' is not configured`);
+  const name = /[:@]/.test(remote) || (!known && /[/\\]/.test(remote)) ? null : remote;
+  if (!known && (remote.startsWith("-") || !/[:/\\]/.test(remote))) throw new Error(`no usable remote: ${name ? `'${name}' is not configured` : `${ADDRESS} cannot be used`}`);
   const refspec = known ? line(root, ["for-each-ref", "--format=%(push:remoteref)", `refs/heads/${branch}`]) : null;
-  const to = (ref) => ({ remote, ref, target: ref.replace(/^refs\/heads\//, "") });
+  const to = (ref) => ({ remote, name, ref, target: ref.replace(/^refs\/heads\//, "") });
   if (refspec) return to(refspec);
   const merge = remote === upstream ? cfg(`branch.${branch}.merge`)?.replace(/^refs\/heads\//, "") : null;
   // A branch made with `git checkout -b x origin/main` tracks its start point: that is no push target.
@@ -399,7 +386,7 @@ export function pushBranch({ runDir, cwd = process.cwd() }) {
   const branch = currentBranch(root);
   if (!branch) throw new Error("HEAD is detached, so there is no branch to push");
   const pr = readPr(runDir);
-  const { remote, ref, target } = pushTarget(root, branch, pr);
+  const { remote, name, ref, target } = pushTarget(root, branch, pr);
   const warnings = guardBase(root, { branch, remote, target }, pr);
   if (pr?.state === "OPEN" && pr.headRefName && pr.headRefName !== target) {
     throw new Error(`the open pull request is for '${pr.headRefName}', but this branch pushes to '${target}'`);
@@ -407,8 +394,13 @@ export function pushBranch({ runDir, cwd = process.cwd() }) {
   const cfg = (...a) => line(root, ["config", "--get", ...a]);
   const subs = cfg("push.recurseSubmodules") ?? (cfg("--type=bool", "submodule.recurse") === "true" ? "on-demand" : "no");
   const r = run(root, ["-c", "color.push=false", "push", "--no-follow-tags", `--recurse-submodules=${["check", "on-demand"].includes(subs) ? "check" : "no"}`, "--", remote, `refs/heads/${branch}:${ref}`], { env: unattendedEnv(root) });
-  if (r.code !== 0) throw failure("push", r, { pushed: { branch, target } });
-  return { remote: cleanUrl(remote), branch, target, warnings };
+  if (r.code !== 0) {
+    throw failure("push", r, {
+      cause: "a hook may have refused it, or the remote could not be reached", status: pushStatus(r.printed, branch, target),
+      command: ["git push --dry-run", ...(name ? [name, target === branch ? branch : `${branch}:${ref}`].map(quoted) : [])].join(" "),
+    });
+  }
+  return { remote: name ?? ADDRESS, branch, target, warnings };
 }
 
 // ---------------------------------------------------------------- the pull request's text
