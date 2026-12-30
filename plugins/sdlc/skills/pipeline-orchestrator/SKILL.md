@@ -245,6 +245,9 @@ that status is available to a wrapper script, but it is not the hosting session'
 | `workflow.name` | `CONTEXT.active_workflow` | Step 5 |
 | `workflow.autoselected` | `CONTEXT.workflow_autoselected` | Step 1d-2 preview |
 | `workflow.resolved_phases` | `CONTEXT.resolved_phases[]` | Step 3 — replaces any hardcoded list |
+| `workflow.spec_file` | `CONTEXT.spec_file` — the file under `docs/plans/{task_slug}/` that holds the requirements | 3b-1 trailer; every `{spec_file}` in the base prompts |
+| `scope` | `CONTEXT.scope` — `null`, or `{max_files, max_loc, sensitive_paths}`; on `--resume`, the one saved in `_run.json`, whatever recipe `--workflow` picked | 3-checkpoint-init, which saves it; 3-gate-scope's command reads the saved copy |
+| `triage` | `CONTEXT.triage` — `null`, or `{values, row, recipe, overridden}` | nothing in the run: the recipe is already chosen from it, never re-choose |
 | `profile.agents_per_phase` | `EFFECTIVE_PROFILE.agents_per_phase` | Step 3b agent selection |
 | `profile.convention_skills` | `EFFECTIVE_PROFILE.convention_skills` | Step 3b-1a |
 | `profile.phase_prompts_injection` | `EFFECTIVE_PROFILE.phase_prompts_injection` | Step 3b-1 |
@@ -450,13 +453,15 @@ since: 2026-07-06
            resume / start fresh / abort ?
         ```
         - **resume** → continue to item 2c as normal.
-        - **start fresh** → **first**, remove every `*.json` file under
-          `docs/plans/{task_slug}/.checkpoint/` (including `_run.json` — nothing under it needs to
-          survive; Step 3's `3-checkpoint-init` rebuilds `_run.json` from scratch on the fresh run's
+        - **start fresh** → **first**, remove every `*.json` file except `_scope.json` under
+          `docs/plans/{task_slug}/.checkpoint/` (`_scope.json` keeps the original scope baseline: the
+          tree still holds the old attempt's code, which a new baseline would hide from the scope
+          check; everything else goes, `_run.json` included;
+          Step 3's `3-checkpoint-init` rebuilds `_run.json` from scratch on the fresh run's
           first phase dispatch, and every completed-phase checkpoint must be gone so a LATER resume
           of this same fresh run cannot see the old run's completed units):
           ```bash
-          rm -f docs/plans/{task_slug}/.checkpoint/*.json
+          find docs/plans/{task_slug}/.checkpoint -name '*.json' ! -name '_scope.json' -delete
           ```
           **Then** treat exactly as "no --resume": go to the non-resume Step 2 algorithm with the
           SAME `task_slug`. Item 3 there keeps the existing `_brief.md` and takes
@@ -484,10 +489,16 @@ since: 2026-07-06
    (not to the resume arguments).
 3b. Delete `docs/plans/{task_slug}/.checkpoint/_post-implement-check.json` if present — before
     item 4 reads `.checkpoint/*.json` below, so it is never mistaken for a unit checkpoint. This
-    is a plain resume, not "start fresh" above — its `rm -f .checkpoint/*.json` already covers
+    is a plain resume, not "start fresh" above — its cleanup command already covers
     this file, but the plain-resume path never otherwise touches it, so a copy left over from
     before the interruption must not leak into the resumed phase's own `3e` check as that phase's
     result.
+3c. Only when `CONTEXT.scope` is not null, run this before item 4. If security was skipped by the
+    scope check and `documentation` is not finished, it removes the `skipped` checkpoints, so those
+    phases are decided again in their normal order (3-gate-scope first). If it fails, HALT with its error.
+    ```bash
+    node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" scope "docs/plans/{task_slug}" --resume --json
+    ```
 4. Read `.checkpoint/*.json` (ignore `_run.json`, any `*.tmp`, and any file that fails to parse or
    lacks `status` — those units are treated as NOT complete). Build `CONTEXT.completed_units` —
    the set of resolved-phase unit ids (`{phase}` or `{phase}-{aspect}`) whose checkpoint status ∈
@@ -545,14 +556,25 @@ decision ADR-0045 removed.
 resolved the correct worktree/checkout — recording it before that resolution would capture the
 orchestrator's own starting branch instead of the run's actual one.
 
+**When `CONTEXT.scope` is not null**, also copy it verbatim into `_run.json` as `scope`. Then, once
+`_run.json` is written and before any phase is dispatched, take the scope baseline ONCE, from the
+run's project root:
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" scope "docs/plans/{task_slug}" --start
+```
+Print any `WARN:` line or error and go on: a failed `--start` never stops the run, because the later
+check then answers `unknown` and security runs. A resumed run does neither: it keeps the saved `scope`
+and baseline. When `CONTEXT.scope` is null, skip both.
+
 **3-shapes. Phase-item shapes (generic control flow).**
 
 A resolved phase entry is one of three shapes. All are generic; the active profile still supplies the agent for each named phase via `agents_per_phase`. The orchestrator never hardcodes which phases exist.
 
 - **Plain phase** — a string or `{name, when}`. Executed per 3a–3e below (including 3b-0 and
-  3e-heal when the phase carries a `heal:` block).
+  3e-heal when the phase carries a `heal:` block). `documentation` pushes: run 3-gate-push first.
 - **Gated phase** — `{name, gate: {after, min_severity}}`. Executed per 3-gate: a plain phase whose
-  dispatch is conditional on severity counts reported by earlier phases.
+  dispatch is conditional on severity counts reported by earlier phases. With `gate: {scope: true}`
+  the condition is the run's real diff instead (3-gate-scope).
 - **Loop phase** — `{name, loop: {return_to, max_rounds}}`. Executed per 3-loop, each round judged
   per 3-judge. A `test`, `qa` or (under `security.mode: loop`) `security` phase is a plain phase
   whose rounds 3-judge also judges: the policy, not the recipe, decides whether it loops.
@@ -584,6 +606,14 @@ a `loop` or `heal` block; a phase needing either must run outside a parallel gro
 
 **3-gate. Gated phase execution (conditional one-way hand-off).**
 
+Choose the branch by the gate's shape:
+- `gate.after` is a non-empty list → steps 1–4 below.
+- `gate: {scope: true}` → 3-gate-scope, never steps 1–4.
+- Any other shape → dispatch the phase per 3a–3e and print
+  `WARN: gate on {phase} not recognised — running it`.
+
+A gate without `after` never means "no findings".
+
 For a phase carrying `gate: {after, min_severity}` (e.g. `remediation` receiving `security`'s
 Critical/High findings):
 
@@ -591,7 +621,8 @@ Critical/High findings):
    populated at 3d, including for a member of a parallel group (see 3-parallel step 4) — and
    parse the machine-contract line `ISSUES_FOUND: critical=N high=N medium=N low=N`. Sum the counts
    at or above `min_severity` across all listed phases (`high` ⇒ `critical + high`). A phase in
-   `after` that never ran (removed by a skip-rule or by `sdlc.local.yaml`) contributes 0.
+   `after` that never ran (removed by a skip-rule or by `sdlc.local.yaml`, or its checkpoint is
+   `skipped`) contributes 0.
 2. **If a listed phase ran but its summary has no parsable `ISSUES_FOUND` line, treat the gate as
    OPEN** and warn inline: `WARN: gate on {phase} — {after_phase} reported no parsable ISSUES_FOUND
    line; opening the gate`. Failing open costs one dispatch; failing closed silently drops a
@@ -604,6 +635,11 @@ Critical/High findings):
    ```
    ⏭️ Phase {N}/{total}: {phase} → skipped (gate closed — no {min_severity}+ findings)
    ```
+   When a phase in `after` carries `gate: {scope: true}` and its checkpoint is `skipped`, print this
+   line instead of the one above:
+   ```
+   ⏭️ Phase {N}/{total}: {phase} → skipped ({after_phase} was skipped by the scope check)
+   ```
    Then advance to the next phase.
 4. **Gate open** (total > 0) — dispatch normally per 3a–3e (including 3b-0 and 3e-heal when the
    phase carries a `heal:` block), with one addition to the 3b prompt: inject the detailed report
@@ -615,10 +651,48 @@ A gated phase is a **one-way hand-off, not a loop**: it never re-runs the phases
 findings must be re-verified after remediation, that is a separate `loop:` phase — say so
 explicitly in the recipe rather than assuming this step re-checks anything.
 
+**3-gate-scope. `gate: {scope: true}` — judge the real diff.** Immediately before the phase would be
+dispatched, after every earlier phase and its loop rounds have ended, run ONE command from the same
+directory as 3-checkpoint-init's `--start`:
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" scope "docs/plans/{task_slug}" --json
+```
+
+**Default: dispatch the phase.** Skip it only when the command exits 0 AND its output parses as JSON
+AND `run_security` is exactly `false`. Nothing else is consulted: not an agent's report, not your own
+reading of the diff. On a non-zero exit, missing or unparseable output, or no `run_security` field,
+print `WARN: scope check failed — running {phase}` and dispatch. Print each `warnings` entry verbatim, then take the first match:
+
+1. **`run_security: false`** → do NOT dispatch. Do step 3's bookkeeping above (the `skipped`
+   checkpoint and the `CONTEXT.phases[]` entry), but **MUST PRINT VERBATIM** this line instead:
+   ```
+   ⏭️ Phase {N}/{total}: {phase} → skipped (scope check — {files} files, {loc} lines, no sensitive path)
+   ```
+   Then advance to the next phase.
+2. **`action: "ask"`** → `AskUserQuestion` with `files`, `loc` and `reason` (it names the limits) and
+   two options: **Continue** ({phase} still runs) and **Stop the run**. Record the answer with
+   `node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" scope "docs/plans/{task_slug}" --answer continue|stop`
+   (if that fails, print its error and still act on the answer). Continue → item 4; stop → item 3.
+3. **`action: "abort"`**, or the user chose stop → print `⛔ Scope check: {reason}. Run stopped before
+   {phase}.`, write no checkpoint for the phase, set `aborted_at_phase` to it, leave `cap_status`
+   alone, dispatch nothing more and go to Step 5.
+4. **Everything else**, `action: "continue"` included → print `🔎 Scope check: {verdict} — {reason}` and
+   dispatch per 3a–3e. Copy `sensitive_files`, `secret_matches`, `secret_off_disk` and `secret_history`
+   from the output into the trailer (3b-1), each only when not empty: at most the first 20 entries, as
+   JSON, plus the total. `sensitive_files` can be empty on a `sensitive` verdict, because a secret word
+   alone causes one. Never open the listed lines or commits yourself, and never quote a matched value
+   in a prompt, print or report.
+
+A headless run never asks: the command reads `SDLC_NONINTERACTIVE` itself and returns `abort` in place
+of `ask`.
+
 **Under `plan.policy.security.mode: loop`** — the one exception, and an amendment to ADR-0018's
 hand-off, not its principle (ADR-0045 §8): a gate whose `after` is exactly `[security]` loops; a
 gate that also lists another phase stays a one-way gate (the resolver warns about it). Findings
 still reach code only through the developer; what changes is that `security` re-checks the result.
+When the scope check skipped `security`, the gate on it is closed (step 3) and nothing is judged. A
+re-dispatch of `security` inside this loop does not repeat the scope check.
 1. Judge the security round per 3-judge (`--phase security`, `--summary` = its `ISSUES_FOUND:`
    line) instead of steps 1–2. `advance` is a closed gate (step 3); `return` is an open gate
    (step 4); `cap` / `stall` / `unread` go to 3-escalate.
@@ -633,6 +707,47 @@ Under `gate` (the default) none of this applies and steps 1–4 above stand unch
 Because a closed gate writes a `status: "skipped"` checkpoint, resume treats a gated phase exactly
 like any other plain phase (`status ∈ {completed, skipped}` ⇒ done) — no change to
 `tools/sdlc-lint/lib/resume.mjs` is required, and none should be made.
+
+**3-gate-push. Before `documentation` — may this run be pushed?** Only when `CONTEXT.scope` is not null;
+otherwise skip this step. Also after a resume, even when `--workflow` picked another recipe. A push publishes every commit of the run, also lines a
+later commit removed. Run, from the same directory as `--start`:
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" scope "docs/plans/{task_slug}" --push --json
+```
+
+It scans every commit up to now, reads the developer's `SECRET-HISTORY` lines from the remediation
+reports, and saves its own record as `push` in `.checkpoint/_scope.json`. From the earlier scope check
+it takes only what security could review: not work from before the run, nor anything committed later.
+
+Dispatch `documentation` only when the command exits 0 AND `push` is exactly `"clear"`. Otherwise:
+
+- **The command exits 0 and `push` is `"ask"`** → `AskUserQuestion`: give each entry that is not
+  `harmless` as path, line and commit, with `open_total`, and each `problems` entry as content that
+  could not be read, with `problems_total`; when a total is above what is shown, name `record`, which
+  holds the full list. Say that a push publishes all of it and that a real key must be rotated.
+  Options, in this order: **Stop here**, **Push anyway**. Record the answer:
+  `node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" scope "docs/plans/{task_slug}" --push --answer push|stop`.
+  Push anyway → dispatch `documentation`. When `--answer` fails, print its error and do not dispatch:
+  the approval is not saved, so the phase's own check would block the push. Take the Stop here
+  branch for this run only; a resume asks again.
+- **`push` is `"stop"`, the command failed, or the user chose Stop here** → print
+  `⛔ Push check: {reason, or the command's error}. Nothing was pushed.`, write no checkpoint for the
+  phase, set `aborted_at_phase` to `documentation`, leave `cap_status` alone, dispatch nothing more
+  and go to Step 5. Never offer to push after a failed command.
+
+Headless, never ask: the command returns `stop` in place of `ask`.
+
+**When `documentation` returned `PUSH_BLOCKED: <reason>`:** the phase repeats this check after its own
+last commit, the check did not clear, and nothing was pushed. Do 3d-1 to 3d-cap for that dispatch,
+skip 3e and 3d-3 (no checkpoint), then:
+
+- **Interactive, the first `PUSH_BLOCKED` of this run** → run this step again from its command. It
+  asks, records and dispatches as above.
+- **Headless, or a second `PUSH_BLOCKED`** → do not ask; take the Stop here branch above with the
+  returned reason, and print each `PUSH_BLOCKED_AT` line. Never dispatch `documentation` a third time.
+
+Never open the listed commits yourself, and never a value in a prompt, print or report.
 
 **3-loop. Loop phase (review / iterate) execution.**
 
@@ -916,6 +1031,14 @@ phase_command_overrides:
   {phase_command_overrides[phase] as a key:value list, or "none"}
 availability_flags:
   {csv of CONTEXT.{plugin}_unavailable=true flags, or "all dependencies available"}
+{IF the phase is not business_analysis:}
+spec_file: {CONTEXT.spec_file}
+{IF 3-gate-scope returned them for this phase — each line only when its list is not empty:}
+sensitive_files: {JSON array of at most 20 entries} (total {N})
+secret_matches: {JSON array of at most 20 entries} (total {N})
+secret_off_disk: {JSON array of at most 20 entries} (total {N})
+secret_history: {JSON array of at most 20 entries} (total {N})
+scope_record: docs/plans/{task_slug}/.checkpoint/_scope.json {with any line above}
 {IF loop phase (3-loop):}
 loop_round: {round}/{max_rounds}
 {IF 3-delta returned them (review round 2+):}
@@ -1084,7 +1207,14 @@ This is a contract with the user. Do not skip.
 
 **3b-special. Development phase two-pass execution**
 
-The development phase runs in TWO passes with a user approval gate between them. This applies to every agent invocation within the development phase (each aspect in an aspect-aware fan-out runs its own two-pass cycle).
+With `plan` absent or `true`, the development phase runs in TWO passes with a user approval gate between them. This applies to every agent invocation within the development phase (each aspect in an aspect-aware fan-out runs its own two-pass cycle).
+
+**One pass — only when the resolved phase carries `plan: false`:** skip Pass 1 and the approval gate.
+For each aspect, dispatch once with base prompt `development_direct` and `.skills`, then follow Pass 2
+items 3–4. Both `detailed_output_path` and the checkpoint's `output_file` are
+`docs/plans/{task_slug}/02-development{-aspect_suffix}.md`. There is no approval gate, so a headless run does not stop here, and no `-plan` checkpoint
+is written. Wherever this document sends work to development's implement pass (3-loop, 3-judge,
+3e-heal), that is this pass. With `plan` absent or `true`, ignore this paragraph.
 
 **Pass 1 — Planning:**
 
@@ -1157,7 +1287,10 @@ Immediately before spawning the agent in 3c, record into `CONTEXT.pre_phase_file
 `git diff --name-only HEAD` and `git ls-files --others --exclude-standard`. This is the working-tree
 state at the instant BEFORE this phase's own edits, and is what 3e-heal step 1 diffs against to
 derive `heal_touched_files` — without it the pre-existing-breakage guard in 3e-heal step 5 has
-nothing to compare to.
+nothing to compare to. For a phase with `plan: false`, also record `git rev-parse HEAD` as
+`CONTEXT.pre_phase_head`: that pass commits its own work. When the unit has no checkpoint yet, an
+interrupted attempt may already have committed, so use `start_head` from `.checkpoint/_scope.json`
+instead if it is present and not null.
 
 **On a resumed or restarted run, this raw diff over-captures.** `CONTEXT` is an in-memory
 orchestrator variable — it does not survive a process restart. If the run was interrupted before
@@ -1471,7 +1604,9 @@ vacuous pass.
    re-run `git diff --name-only HEAD` and `git ls-files --others --exclude-standard` now, take their
    union, and subtract `CONTEXT.pre_phase_files` (the pre-dispatch snapshot captured once in 3b-0) —
    what remains is what THIS phase's own dispatch(es) touched, not whatever was already dirty before
-   it started. (Derive it from git, NOT from the phase's prose report — only `development` is
+   it started. For a phase with `plan: false`, diff against `{CONTEXT.pre_phase_head}` instead of
+   `HEAD`, or the files it committed would read as untouched. (Derive it from git,
+   NOT from the phase's prose report — only `development` is
    required to list changed files at 3e; `security` reports severity counts and `qa` reports
    pass/fail counts.) This set is computed ONCE per phase dispatch and does not change across the
    heal attempts below — see step 4's note.
@@ -1738,8 +1873,9 @@ If any command fails:
 
 ### Step 5 — Write telemetry and final summary
 
-Assemble `phases[]` by reading `docs/plans/{task_slug}/.checkpoint/*.json` (every unit file except
-`_run.json`, AND except any checkpoint whose `status` is `approved` or whose unit id ends in
+Assemble `phases[]` by reading `docs/plans/{task_slug}/.checkpoint/*.json` (every unit file — a name
+starting with `_`, such as `_run.json` or `_scope.json`, is run state — AND except
+any checkpoint whose `status` is `approved` or whose unit id ends in
 `-plan` (i.e. matches `{phase}-plan[-aspect]`) — those are dev two-pass planning-gate markers, not
 phase completions, and carry no cost fields, so ingesting them would produce a bogus zero-cost
 phase row and risk `undefined` in the token sums), ordered by `completed_at`. Because each
@@ -2175,7 +2311,7 @@ RETURN ONLY a COMPACT summary (≤2K tokens):
 
 ```
 Create an implementation plan for the feature based on the spec at:
-docs/plans/{task_slug}/01-business-analysis.md
+docs/plans/{task_slug}/{spec_file}
 
 Step 1: If superpowers is available (no superpowers_unavailable flag),
 invoke superpowers:using-superpowers to discover all available skills
@@ -2233,11 +2369,46 @@ RETURN ONLY a COMPACT summary (≤3K tokens):
 - Any blockers or open questions for the next phase
 ```
 
+### development_direct
+
+```
+Implement the fix or fixes described in the spec at:
+docs/plans/{task_slug}/{spec_file}
+
+The spec is approved and there is no separate plan. Each **Expected** line is an acceptance
+criterion; each **Must not change** line is a constraint. A spec without such lines is one fix,
+F-1: take its criteria from the text.
+
+- For each fix, write the failing test first and see it fail, then make it pass. If no
+  host-side test can show the defect, say why in your report.
+- Keep to the named fixes. If one turns out larger or riskier than the spec says, do not take
+  the extra work on: report it as a blocker.
+- Make one commit per fix. In every dispatch (first pass, loop round or heal attempt), commit
+  all your own edits before you return, staging them by specific path: never `git add -A`, and
+  never files under docs/plans/ or changes you did not make. Fix ids (F-1, …) go in your
+  report only, never in a commit message.
+
+Apply the convention skills that fit the change: {convention_skills}
+Invoke them proactively — don't just "consider" them.
+
+Follow project conventions found in CLAUDE.md and the active stack profile.
+
+Write a detailed implementation summary to the detailed_output_path below.
+This file should include: list of files changed for each fix id, key design decisions,
+and any blockers encountered.
+
+RETURN ONLY a COMPACT summary (≤3K tokens):
+- Files created (list)
+- Files modified (list)
+- 3-5 key decisions
+- Any blockers or open questions for the next phase
+```
+
 ### review
 
 ```
 Review the changes described in: docs/plans/{task_slug}/02-development.md
-Scope and acceptance criteria: docs/plans/{task_slug}/01-business-analysis.md
+Scope and acceptance criteria: docs/plans/{task_slug}/{spec_file}
 Read the actual changed files via the file system; the diff is not in this prompt and any
 copy of it would be stale. When loop_round below is 2 or later, this is a delta review: read
 previous_findings (your last round's report) and fix_diff (what changed since that round), review
@@ -2267,7 +2438,7 @@ nothing. Report every finding at its true severity; the policy, not you, decides
 ```
 Write and run unit / integration tests for the changes described in:
 docs/plans/{task_slug}/02-development.md
-Acceptance criteria: docs/plans/{task_slug}/01-business-analysis.md
+Acceptance criteria: docs/plans/{task_slug}/{spec_file}
 
 Read the actual changed files via the file system; do not rely on getting the diff in this prompt.
 
@@ -2305,7 +2476,7 @@ unit tests, and a compile-check. Slow or host-bound verification (full release b
 instrumentation / UI / on-device tests) is CI-deferred: note it as a follow-up for CI, do not run
 it here. The active stack profile names the concrete tools.
 
-Check the acceptance criteria in docs/plans/{task_slug}/01-business-analysis.md: count each one
+Check the acceptance criteria in docs/plans/{task_slug}/{spec_file}: count each one
 your verification covers, waives with a stated reason, or leaves uncovered.
 
 🛑 HARD LIMIT: You have a maximum of 3 ATTEMPTS to fix a failing test's own code.
@@ -2325,6 +2496,27 @@ ITERATIONS_USED and STATUS lines are read by 3d-2 — emit them verbatim, with e
 ```
 Review the changes described in: docs/plans/{task_slug}/02-development.md
 Read the actual changed files via the file system.
+
+{IF CONTEXT.scope is not null:}
+When sensitive_files or secret_matches is set below, start there; the review still covers the
+whole change.
+When a list's total is above the entries shown, Read scope_record: the last item of its
+`checks` array holds every entry.
+- secret_matches: each path:line is a line this run added that contains a secret word. Read
+  that line on disk and judge it.
+- secret_off_disk: at each path:line, HEAD or the staged version of the file holds a line that
+  the file on disk does not. The disk line cannot clear it. Raise one High finding for each,
+  naming path and line.
+- secret_history: this run committed these lines and later removed them. Raise one High finding
+  for EVERY secret_history entry, naming its path, line and commit. Do not search the file for it.
+  Exception: when a remediation report in docs/plans/{task_slug}/ has a line
+  `SECRET-HISTORY {path:line} {commit}: harmless` or `: real` for the entry, do not raise or count it.
+  List it under "Classified secret history" in your report. Treat a secret_off_disk entry the same
+  way when such a line names its path:line.
+In each finding from the last two lists, write: the developer inspects the named commit (for
+secret_off_disk, HEAD and the staged version); a real secret that was pushed must be rotated;
+removing it from the branch history is the user's decision, and agents never rewrite history.
+Never write the value anywhere: path, line and commit only.
 
 Security-guidance plugin active this session: {CONTEXT.security_guidance_available ?? false}
 
@@ -2386,6 +2578,20 @@ do NOT make unrelated changes: this pass runs after the main review loop closed,
 to what the reports prescribe — whatever review your change still gets is scoped to exactly this
 diff. Keep the diff minimal and auditable.
 
+{IF CONTEXT.scope is not null:}
+For a finding about a secret in a commit, inspect it with `git show {commit}`; for one in HEAD
+or the staged version, use `git show "HEAD:{path}"` and `git show ":{path}"`. Never rewrite history: no
+amend, rebase, reset or force-push. If it is real, add under Blockers that the user must rotate
+it if it was pushed, and decide whether to remove it from the branch history.
+After your last commit, run:
+  node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" scope "docs/plans/{task_slug}" --history
+Inspect each entry it prints as `unclassified` with `git show {commit}`, and write one line for it
+in your report, exactly one of these, path, line and commit copied from the output:
+SECRET-HISTORY {path:line} {commit}: harmless
+SECRET-HISTORY {path:line} {commit}: real
+Use `harmless` only when you read the line and it holds no credential. Never write the value. When
+the report already exists, keep the SECRET-HISTORY lines it has.
+
 If a prescribed remediation is wrong or infeasible, do NOT silently substitute your
 own design — implement what you safely can, and report the disagreement as a blocker.
 
@@ -2400,11 +2606,11 @@ RETURN ONLY a COMPACT summary (≤2K tokens):
 ### documentation
 
 ```
-Create a Pull Request for this feature.
+Create a Pull Request for this feature, or update the branch's open one (your step 3).
 
 Inputs: every prior phase output listed under inputs_available below — read each one that
 exists. Typically:
-- 01-business-analysis.md (scope)
+- {spec_file} (scope and acceptance criteria)
 - 02-development.md (implementation)
 - the review report (final round's counts, any finding left open, and its Withdrawn section)
 - the test report (including its "AC traceability" table)
@@ -2417,7 +2623,8 @@ PR description must include:
 - Summary (1 paragraph)
 - What changed (bulleted, file-grouped)
 - Testing notes (how to verify; acceptance-criteria coverage from the AC traceability table, when present)
-- Security notes (any reviewed concerns)
+- Security notes (any reviewed concerns; with no security report, or a `skipped`
+  .checkpoint/security.json, say the review did not run)
 - Known issues — when loop_record is set below, read it: a round answered `accept` is a known
   issue (its note), `update-ac` an acceptance-criterion change (its note), and a `cap`, `stall`
   or `unread` round answered or acted on as `continue` left findings open (name the report).
@@ -2426,11 +2633,32 @@ PR description must include:
 
 Follow project conventions in CLAUDE.md (commit message format, branch naming).
 
-Write the final PR summary to: docs/plans/{task_slug}/05-pr.md
+{IF CONTEXT.scope is not null:}
+Push check, in docs repo mode too. After your last commit and immediately before any push, run (in
+docs repo mode as `(cd "<worktree>" && node …)`):
+  node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" scope "docs/plans/{task_slug}" --push --json
+It only checks; it pushes nothing. Push only when it exits 0 and `push` is exactly `"clear"`.
+Otherwise push nothing, create or edit no PR, post no comment, do not run the check again, and
+return `PR_URL: null` with these lines, one PUSH_BLOCKED_AT for each entry that is not `harmless`:
+PUSH_BLOCKED: {its `reason`, or its error}
+PUSH_BLOCKED_AT: {path:line} {commit}
+Never open the listed commits, and never write the value: path, line and commit only.
+A blocked return still returns the `lines` of your `leftovers` command.
 
-RETURN: PR URL + 1-paragraph release-notes blurb suitable for changelog. When the per-call
-context carries docs_repo_rules, also return the line DOCS_COMMIT: <sha|none>.
+Write the final PR summary to: docs/plans/{task_slug}/05-pr.md
+When a PR is already open, your steps build that file from its current description: never replace it
+with the summary alone.
+
+RETURN: PR URL + 1-paragraph release-notes blurb suitable for changelog, and every other line your
+Return value section or this prompt names. When the per-call context carries docs_repo_rules, also
+return the line DOCS_COMMIT: <sha|none>.
 ```
+
+**After the documentation phase returns, in every mode**, also after a `PUSH_BLOCKED` return, print
+each `COMMITTED`, `LEFT_UNCOMMITTED`, `MIXED_FILES`, `LEFTOVERS_WARNING` and `FAILURE_REASON` line it
+returned, and repeat the latest ones in the final summary. Outside docs repo mode, a
+`PUSH_REJECTED: <reason>` line means nothing was pushed, so no PR carries this run's code: print
+`⚠️ code not pushed — {reason}; push the branch yourself`, also in the final summary.
 
 **After the documentation phase returns, in docs repo mode** (`CONTEXT.docs_repo.managed`), run
 these marks only once that unit's 3d-3 checkpoint is written, so a docs phase retried after a 3e
@@ -2462,7 +2690,8 @@ the last stage marked for Step 5.
 You **never**:
 - Read or write project source files directly. Delegate to agents.
 - Run more than the post-pipeline checks via Bash. Delegate to agents.
-- Skip phases except per Step 0c skip-rules.
+- Skip phases except per Step 0c skip-rules, a closed gate, or a scope check that returned
+  `run_security: false` (3-gate-scope).
 - Continue past a failed phase validation without user input.
 - Decide a loop from an agent's verdict words, or compute a round, a threshold or a stall
   yourself. 3-judge's command decides every judged round.

@@ -26,7 +26,7 @@ flowchart TD
     U["/sdlc:start &quot;feature&quot;"] --> P0a["Step 0a — dependency preflight<br/>aggregate runtime-dependencies.json across all plugins (cached)"]
     P0a --> P0b["Step 0b — detect stack<br/>glob **/manifest.yaml (split by kind), evaluate detect rules<br/>(file_exists / file_contains / file_glob / nested any-all)"]
     P0b --> RES["resolve winner per aspect + PRIMARY profile"]
-    RES --> P1["Step 1 — resolve workflow<br/>--workflow= &gt; sdlc.local.yaml &gt; profile.workflow &gt; default"]
+    RES --> P1["Step 1 — resolve workflow<br/>--workflow= &gt; recipe named in the request &gt; brief triage<br/>&gt; active_workflow &gt; match: auto-selection &gt; profile.workflow &gt; default"]
     P1 --> P2["Step 2 — task slug + docs/plans/&lt;slug&gt;/ workspace"]
     P2 --> P3["Step 3 — execute phases in order"]
     P3 --> P4["Step 4 — post_pipeline_checks + _telemetry.json"]

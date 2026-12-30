@@ -12,6 +12,8 @@ import { finishRun } from "./finish.mjs";
 import { sealStale } from "./seal.mjs";
 import { resumePreflight } from "./reentry.mjs";
 import { recordRound, recordAnswer, prepareDelta } from "./loop.mjs";
+import { startScope, reopenScope, checkScope, answerScope, secretHistory, checkPush, answerPush } from "./scope.mjs";
+import { startLeftovers, commitLeftovers, pushBranch, writePrBody } from "./publish.mjs";
 
 const args = process.argv.slice(2);
 const cmd = args[0];
@@ -29,7 +31,16 @@ function usage() {
   console.error("       loop <slug-or-dir> --phase <name> [--kind review|test|security|qa] [--max-rounds <n>] [--aspects <n>] [--pass <label>] --summary <count lines> [--blocked] [--json]");
   console.error("       loop <slug-or-dir> --phase <name> --answer <choice> [--pass <label>] [--note <text>] [--json]");
   console.error("       delta <slug-or-dir> --phase <name> --report <path> [--pass <label> | --from <phase>] [--json]");
+  console.error("       scope <slug-or-dir> [--start | --resume | --answer continue|stop] [--json]");
+  console.error("       scope <slug-or-dir> --history | --push [--answer push|stop] [--json]");
+  console.error("       leftovers <run-dir> --start | --commit [--json]   (--commit reads 05-paths.txt, 05-own.txt and 05-message.txt from the run dir)");
+  console.error("       push-branch <run-dir> [--json]   (reads 05-pr.json from the run dir when it is there)");
+  console.error("       pr-body <run-dir> [--json]   (merges 05-section.md into the body of 05-pr.json and writes 05-pr.md)");
   return 2;
+}
+function isHeadless() {
+  const env = process.env.SDLC_NONINTERACTIVE;
+  return env === "true" || env === "1";
 }
 function round2(n) { return Math.round(n * 100) / 100; }
 const money = (n) => (n == null ? "$—" : `$${n.toFixed(2)}`);
@@ -40,7 +51,7 @@ function runDirOf(target) {
   return existsSync(join(direct, ".checkpoint")) ? direct : join(root, "docs", "plans", target);
 }
 
-if (!["finish", "seal-stale", "resume-check", "loop", "delta"].includes(cmd)) {
+if (!["finish", "seal-stale", "resume-check", "loop", "delta", "scope", "leftovers", "push-branch", "pr-body"].includes(cmd)) {
   code = usage();
 } else if (cmd === "loop" || cmd === "delta") {
   const target = args[1] && !args[1].startsWith("--") ? args[1] : null;
@@ -53,13 +64,12 @@ if (!["finish", "seal-stale", "resume-check", "loop", "delta"].includes(cmd)) {
     code = usage();
   } else {
     const checkpointDir = join(runDirOf(target), ".checkpoint");
-    const env = process.env.SDLC_NONINTERACTIVE;
     try {
       let r;
       const pass = opt("--pass");
       if (cmd === "delta") r = prepareDelta({ checkpointDir, phase, report: resolve(root, report), pass, from: opt("--from"), cwd: root });
       else if (answer != null) r = recordAnswer({ checkpointDir, phase, pass, answer, note: opt("--note") });
-      else r = recordRound({ checkpointDir, phase, kind: opt("--kind") || phase, pass, summary, headless: env === "true" || env === "1", blocked: args.includes("--blocked"), maxRounds: opt("--max-rounds") == null ? null : Number(opt("--max-rounds")), aspects: opt("--aspects") == null ? 1 : Number(opt("--aspects")), cwd: root });
+      else r = recordRound({ checkpointDir, phase, kind: opt("--kind") || phase, pass, summary, headless: isHeadless(), blocked: args.includes("--blocked"), maxRounds: opt("--max-rounds") == null ? null : Number(opt("--max-rounds")), aspects: opt("--aspects") == null ? 1 : Number(opt("--aspects")), cwd: root });
       if (jsonOut) {
         console.log(JSON.stringify({ command: cmd, ok: true, ...r }));
       } else if (cmd === "delta") {
@@ -74,6 +84,69 @@ if (!["finish", "seal-stale", "resume-check", "loop", "delta"].includes(cmd)) {
     } catch (e) {
       if (jsonOut) console.log(JSON.stringify({ command: cmd, ok: false, error: e.message }));
       else console.error(`✗ ${cmd}: ${e.message}`);
+      code = 2;
+    }
+  }
+} else if (cmd === "scope") {
+  const target = args[1] && !args[1].startsWith("--") ? args[1] : null;
+  const answering = args.includes("--answer");
+  const answer = opt("--answer");
+  const modes = ["--start", "--resume", "--push", "--history"].filter((flag) => args.includes(flag));
+  const mode = modes[0] ?? null;
+  const stray = args.slice(2).some((a, i) => !["--start", "--resume", "--push", "--history", "--answer", "--json"].includes(a) && args[i + 1] !== "--answer");
+  if (!target || stray || modes.length > 1 || (answering && (answer == null || (mode && mode !== "--push")))) {
+    code = usage();
+  } else {
+    const checkpointDir = join(runDirOf(target), ".checkpoint");
+    const cwd = root;
+    const count = (n) => (n ? `  secrets=${n}` : "");
+    try {
+      let r;
+      let text;
+      if (mode === "--start") {
+        r = startScope({ checkpointDir, cwd });
+        text = `scope: baseline ${r.start_tree ?? "—"}`;
+      } else if (mode === "--resume") {
+        r = reopenScope({ checkpointDir });
+        text = `scope: reopened ${r.reopened.join(", ") || "nothing"}`;
+      } else if (mode === "--history") {
+        r = secretHistory({ checkpointDir, cwd });
+        text = [...r.entries.map((e) => `${e.at} ${e.commit}: ${e.state}`), ...r.problems].join("\n") || "no entries";
+      } else if (mode === "--push") {
+        r = answering ? answerPush({ checkpointDir, answer }) : checkPush({ checkpointDir, cwd, headless: isHeadless() });
+        text = answering ? `push: answered ${r.answer}` : `push: ${r.push}  entries=${r.open_total}  (${r.reason})`;
+      } else if (answering) {
+        r = answerScope({ checkpointDir, answer });
+        text = `scope: ${r.verdict} answered ${r.answer}`;
+      } else {
+        r = checkScope({ checkpointDir, cwd, headless: isHeadless() });
+        text = `scope: ${r.verdict}  files=${r.files ?? "?"} loc=${r.loc ?? "?"}  security=${r.run_security ? "run" : "skip"}` +
+          count(r.secret_matches.length + r.secret_history.length) + (r.action ? `  action=${r.action}` : "") + `  (${r.reason})`;
+      }
+      console.log(jsonOut ? JSON.stringify({ command: cmd, ok: true, ...r }) : text);
+      for (const w of r.warnings ?? []) console.error(w);
+    } catch (e) {
+      if (jsonOut) console.log(JSON.stringify({ command: cmd, ok: false, error: e.message }));
+      else console.error(`✗ ${cmd}: ${e.message}`);
+      code = 2;
+    }
+  }
+} else if (["leftovers", "push-branch", "pr-body"].includes(cmd)) {
+  const target = args[1] && !args[1].startsWith("--") ? args[1] : null;
+  const flags = args.slice(2).filter((a) => a !== "--json");
+  const flagsOk = cmd === "leftovers" ? flags.length === 1 && ["--start", "--commit"].includes(flags[0]) : !flags.length;
+  if (!target || !flagsOk) {
+    code = usage();
+  } else {
+    const runDir = existsSync(resolve(root, target)) ? resolve(root, target) : runDirOf(target);
+    try {
+      const run = cmd === "push-branch" ? pushBranch : cmd === "pr-body" ? writePrBody : flags[0] === "--start" ? startLeftovers : commitLeftovers;
+      const r = run({ runDir, cwd: root });
+      console.log(jsonOut ? JSON.stringify({ command: cmd, ok: true, ...r }) : (r.lines ?? [`${cmd}: ok`]).join("\n"));
+      for (const w of r.warnings ?? []) console.error(`WARN: ${w}`);
+    } catch (e) {
+      if (jsonOut) console.log(JSON.stringify({ command: cmd, ok: false, error: e.message, ...e.result }));
+      else console.error([`✗ ${cmd}: ${e.message}`, ...e.result?.lines ?? []].join("\n"));
       code = 2;
     }
   }

@@ -18,9 +18,9 @@ status: in-progress
 | E  | pipeline cache/cost efficiency    | in-progress | #50 |
 | E6 | deterministic prefix ordering (prompt-cache) | done — goal met, nothing to build | measured #142 |
 | E7 | dynamic context pruning (review loops) | planned | — |
-| E8 | micro-task batching — throughput half shipped as `/sdlc:batch`; init-cost amortization still open | in-progress | — |
+| E8 | micro-task batching — `/sdlc:batch` does not work (its `batch-pipeline` skill was never shipped, backlog K3-c); several fixes in one run are designed as `fix-batch` ([[planning/f2-small-fix-triage]], PR-2) | in-progress | — |
 | F1 | speculative TDD (QA ∥ Dev)        | planned     | — |
-| F2 | fast-track bugfix DAG (LOC-gated) | planned     | — |
+| F2 | small-fix triage in the brief, recipe `quick-fix`, scope check on the real diff (ADR-0056; design [[planning/f2-small-fix-triage]]) | in-progress — PR-1 implemented; PR-2 and PR-3 owed | — |
 | G1 | self-healing compiler/lint micro-loops | done | #77 |
 | G2 | contextual AAR lesson classification | planned  | — |
 | H1 | transcript compliance auditor (`sdlc-lint compliance`) | done | #101, re-measured #117 |
@@ -112,12 +112,13 @@ sitting in the prefix. There is no cache-hit headroom left to build for, so the 
 measurement.
 
 Remaining on the track: E1 (trim the fixed floor), E3 (fewer turns), E4 (routing), E7 (prune context
-inside review loops — the 200k `test` peak above is exactly its target), and the open half of E8.
+inside review loops — the 200k `test` peak above is exactly its target), and E8.
 
-**E8, precisely.** `/sdlc:batch` ships and covers the *throughput* half: it decomposes scope,
-detects file conflicts, and dispatches worktree-isolated pipelines in parallel. It does **not**
-deliver what E8 was specced for — amortizing initialization cost across 3–5 bugfixes — because each
-dispatched pipeline still pays its own start window. That half stays open, and the I1 run put a
+**E8, precisely.** Nothing of E8 works yet. The `/sdlc:batch` command file ships, but it calls a
+`batch-pipeline` skill that does not exist (backlog K3-c); this board used to call it shipped. Even
+repaired it would dispatch parallel pipelines, each paying its own start window, and not amortize the
+initialization cost across 3–5 bugfixes. That goal is now `fix-batch`, PR-2 of
+[[planning/f2-small-fix-triage]]: one run for up to five fixes. The I1 run put a
 number on the prize: $8.75 of a $16.06 run was main-loop orchestration, more than all eight agents
 combined ($7.31).
 
@@ -129,14 +130,14 @@ absorbed into [[planning/backlog]] when the vault became the SSOT. The section n
 because the backlog entries still carry them.)
 
 - **Track E (cost, extended)** — E6 deterministic prefix ordering (§1.1) is **closed as achieved**,
-  see above; E7 dynamic Haiku context pruning inside review loops (§1.2); E8's remaining half —
-  amortizing init cost across 3–5 bugfixes (§1.3), the parallel dispatch itself having shipped as
-  `/sdlc:batch`.
+  see above; E7 dynamic Haiku context pruning inside review loops (§1.2); E8 —
+  amortizing init cost across 3–5 bugfixes (§1.3), designed as `fix-batch`; `/sdlc:batch` itself needs
+  a repair first (backlog K3-c).
 - **Track F — time optimization & parallelism.** F1 speculative TDD running QA ∥ Dev after BA
-  approval (§2.1); F2 LOC-gated fast-track DAG (`Dev → QA → Docs` when `LOC_TOUCHED < 20 AND
-  NO_ARCHITECTURE_CHANGES`) (§2.2). Builds on the shipped `[security ‖ test]` group. F2's *mechanism*
-  already exists — the skip-rules engine (#119) gates phases on `LOC_TOUCHED` and fired on the I1
-  validation project's dry run — so what remains is the recipe, not the machinery.
+  approval (§2.1); F2 fast track for small fixes (§2.2). Its original trigger, `LOC_TOUCHED < 20`,
+  cannot be known at the start of a run, so F2 became triage in the brief plus a check of the real
+  diff ([[decisions/ADR-0056-a-fix-brief-carries-its-triage]]). F1 builds on the shipped
+  `[security ‖ test]` group.
 - **Track G — quality & autonomy.** G1 self-healing compiler/lint micro-loops feeding `stderr` back
   to the phase's own agent, hard-capped at 2 attempts before recording a blocker and continuing
   (§3.1) — **done in #77**, see [[decisions/ADR-0010-self-healing-micro-loop]]; G2 semantic tagging

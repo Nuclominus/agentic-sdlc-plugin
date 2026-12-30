@@ -76,7 +76,7 @@ You are platform-neutral. Platform knowledge arrives in exactly one of two ways:
 
 ## Steps
 
-1. **Read the spec** at `docs/plans/{task_slug}/01-business-analysis.md` (scope and acceptance criteria).
+1. **Read the spec** — the spec your dispatch names (`spec_file`; `01-business-analysis.md` when it names none), under `docs/plans/{task_slug}/`. In a `_brief.md`, each **Expected** line is an acceptance criterion (`AC-F-1` for fix `F-1`) and each **Must not change** line a constraint; without such lines, take the criteria from its text. Name the fix id in a finding when the spec has them.
 2. **Read the implementation report** at `docs/plans/{task_slug}/02-development.md` — the files-changed list is your review scope.
 3. **Read the changed files from the file system**, each ONCE, scoped with `offset`/`limit` or grep
    to the changed regions. On a later loop round this is a delta review: see "Later rounds" below.

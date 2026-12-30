@@ -18,19 +18,20 @@ import { preflight } from "./deps.mjs";
 import { loadSkillSets, skillSetRoleRows, skillScope } from "./skillsets.mjs";
 import { catalogReport } from "./catalogs.mjs";
 import { jqReport } from "./hooktools.mjs";
-import { computeDiffSignals, applySkipRules, renderSkipPrint } from "./skiprules.mjs";
+import { computeDiffSignals, applySkipRules, renderSkipPrint, SCOPE_SENSITIVE_PATHS } from "./skiprules.mjs";
 import {
-  mergeProfiles, applyLocalOverrides, parseFrameworkOverrides, parseModelOverrides, renderOverridesPrint, renderModelPrint, renderStackPrint,
+  mergeProfiles, applyLocalOverrides, parseFrameworkOverrides, parseModelOverrides, parseSensitivePaths, renderOverridesPrint, renderModelPrint, renderStackPrint,
   mergeRoleExpertise, renderRoleExpertiseBlock, renderSkillsBlock,
 } from "./profile.mjs";
-import { discoverRecipes, resolveWorkflowName, locateRecipe, validateWorkflow, normalizePhases, validateAcyclic, buildResolvedPhases, renderWorkflowPrint, availableNames } from "./workflow.mjs";
+import { discoverRecipes, resolveWorkflowName, locateRecipe, validateWorkflow, normalizePhases, validateAcyclic, buildResolvedPhases, renderWorkflowPrint, availableNames, phaseNames, readRunWorkflow, readRunScope } from "./workflow.mjs";
 import { resolveCostCap, renderCapOverridePrint, renderCapMultiplierPrint, expandRows, estimate, renderDryRun, renderHeadlessDryRun } from "./caps.mjs";
 import { discoverPolicies, resolvePolicyName, readRunPolicy, locatePolicy, validatePolicy, checkPolicyName, checkRequiredPhases, mergePolicy, applyPolicyToPhases, renderPolicyPrint, DEFAULT_POLICY } from "./policy.mjs";
 import { loadCheckpoints, doneUnitIds } from "../run/reentry.mjs";
 import { parseYaml } from "./yaml.mjs";
 import { scanLegacyLocation } from "../migrate/migrate.mjs";
 import { slugify, briefOf, SLUG_RE } from "./slug.mjs";
-import { readBrief, briefArgs } from "./brief.mjs";
+import { readBrief, briefArgs, readRunTriage } from "./brief.mjs";
+import { selectByTriage } from "./triage.mjs";
 import { detectWorktreeGuard, renderWorktreeGuardPrint, cmp } from "./guard.mjs";
 import { loadDocsRepoConfig } from "../land/config.mjs";
 import { projectContext, runGit, isDirIgnored } from "../land/git.mjs";
@@ -546,6 +547,9 @@ export function resolveProfile({ cwd = process.cwd(), args = "", env = process.e
   const { profile: base, errors: mergeErrors, warnings: mergeWarnings } = mergeProfiles({ primary, active: activeByAspect, additive, vanilla });
   for (const e of mergeErrors) warn(`WARN: ${e.message}`);
   warnAll(mergeWarnings);
+  const patternWarnings = [];
+  base.sensitive_paths = parseSensitivePaths(primary?.sensitive_paths, patternWarnings, `${stack.source} sensitive_paths`);
+  warnAll(patternWarnings);
 
   // The roster a project's config may legitimately name: what this run dispatches, plus the core's
   // own roles (an on-demand agent is never bound to a phase). A name in neither matches nothing —
@@ -720,6 +724,25 @@ export function resolveSkillScope({ cwd = process.cwd(), env = process.env, mode
   return scope && Object.keys(scope).length ? scope : null;
 }
 
+/** Later text joins earlier text with a blank line, so a skip-rule never erases a framework's rules. */
+function joinInjections(base = {}, extra = {}) {
+  const out = { ...base };
+  for (const [phase, text] of Object.entries(extra)) out[phase] = out[phase] ? `${out[phase]}\n\n${text}` : text;
+  return out;
+}
+
+const counted = (n, noun) => (n === null ? `no ${noun} limit` : `${n} ${noun}${n === 1 ? "" : "s"}`);
+const renderLimits = ({ max_files, max_loc }) => `${counted(max_files, "file")}, ${counted(max_loc, "line")}`;
+
+function renderScopePrint(scope) {
+  const { max_files, max_loc } = scope;
+  const limits = max_files === null && max_loc !== null
+    ? `no file limit, up to ${counted(max_loc, "line")}`
+    : `${max_files === null ? "" : "up to "}${renderLimits(scope)}`;
+  const larger = max_files === null && max_loc === null ? "" : "is larger, ";
+  return `   scope: ${limits}; security runs only if a change ${larger}touches a sensitive path, adds a line with a secret word or cannot be measured`;
+}
+
 function hasCheckpoints(dir) {
   try { return readdirSync(dir).some((f) => f.endsWith(".json")); } catch { return false; }
 }
@@ -780,72 +803,6 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
   const signals = computeDiffSignals(cwd, { baseRef: opt(args, "--base-ref") });
   if (signals.degraded) warn(`WARN: skip-rule signals unavailable (${signals.reason ?? "git"}) — no rule will fire`);
 
-  // ---- Step 1c: workflow
-  const recipes = discoverRecipes({ projectRoot: cwd, installs, enabled });
-  const resolvedName = resolveWorkflowName({
-    args,
-    activeWorkflow: local?.active_workflow ?? null,
-    recipes,
-    signals: signals.degraded ? null : signals,
-    profileDefault: effective.profile_default_workflow,
-  });
-  warnAll(resolvedName.warnings ?? []);
-  if (resolvedName.print) prints.push(resolvedName.print);
-
-  const located = locateRecipe(resolvedName.name, recipes);
-  if (!located.recipe) return { plan: null, prints, warnings, halt: located.halt };
-  if (located.recipe.error) {
-    return { plan: null, prints, warnings, halt: `❌ Workflow '${resolvedName.name}' could not be parsed.\n   ${located.recipe.error}\n   File: ${located.recipe.file}` };
-  }
-
-  const schemaErrors = validateWorkflow(located.recipe.doc);
-  if (schemaErrors.length) {
-    return { plan: null, prints, warnings, halt: `❌ Workflow '${resolvedName.name}' failed schema validation.\n   Errors: ${schemaErrors.join("; ")}\n   File: ${located.recipe.file}` };
-  }
-
-  const normalized = normalizePhases(located.recipe.doc.phases);
-  const cycleErrors = validateAcyclic(normalized, resolvedName.name, located.recipe.file);
-  if (cycleErrors.length) return { plan: null, prints, warnings, halt: `❌ ${cycleErrors.join("\n❌ ")}` };
-
-  // ---- Step 0c applied + Step 1b skip_phases
-  const skip = applySkipRules(signals, {
-    args,
-    phases: normalized.flatMap((p) => (Array.isArray(p.parallel) ? p.parallel : [p.name])),
-    forceBa: flag(args, "--force-ba"),
-    disabled: flag(args, "--no-skip-rules"),
-  });
-  const skipPrint = renderSkipPrint(skip.applied, skip.withheld);
-  if (skipPrint) prints.push(skipPrint);
-
-  const skipNames = [...skip.applied.map((a) => a.phase_skipped), ...(effective.skip_phases ?? [])];
-  const built = buildResolvedPhases({ phases: normalized, extraPhases: effective.extra_phases, skipPhases: skipNames, workflowName: resolvedName.name, file: located.recipe.file });
-  warnAll(built.warnings);
-  if (built.halt) return { plan: null, prints, warnings, halt: built.halt };
-  prints.push(renderWorkflowPrint(resolvedName.name, built.phases));
-
-  // A recipe names PHASES; the core manifest binds the agent. A phase nothing binds is not a
-  // crash — the orchestrator's 3a skips it — but it must be said before the run, not discovered
-  // as a silent gap in telemetry.
-  const bound = (name) => {
-    const m = effective.agents_per_phase?.[name];
-    return typeof m === "string" ? Boolean(m) : Boolean(m && typeof m === "object" && Object.values(m).some(Boolean));
-  };
-  for (const name of built.phases.flatMap((p) => (Array.isArray(p.parallel) ? p.parallel : [p.name]))) {
-    if (!bound(name)) warn(`WARN: phase '${name}' in workflow '${resolvedName.name}' has no agent bound in the core manifest — it will be skipped`);
-  }
-
-  // The agents THIS run dispatches: the resolved workflow's phases (after skips, parallel groups
-  // flattened) mapped through the core roster. Narrower than `agentsBound(agents_per_phase)`,
-  // which also names agents for phases this recipe never runs.
-  const dispatchedAgents = new Set();
-  for (const name of built.phases.flatMap((p) => (Array.isArray(p.parallel) ? p.parallel : [p.name]))) {
-    const mapping = effective.agents_per_phase?.[name];
-    if (typeof mapping === "string") dispatchedAgents.add(mapping);
-    else if (mapping && typeof mapping === "object") {
-      for (const a of Object.values(mapping)) if (typeof a === "string") dispatchedAgents.add(a);
-    }
-  }
-
   // ---- Step 1c-policy (ADR-0045)
   const policies = discoverPolicies({ projectRoot: cwd, installs, enabled });
   const activePolicy = local?.active_policy;
@@ -870,6 +827,113 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
   }
   const nameHalt = checkPolicyName(locatedPolicy.policy);
   if (nameHalt) return { plan: null, prints, warnings, halt: nameHalt };
+
+  // ---- Step 1c: workflow
+  const recipes = discoverRecipes({ projectRoot: cwd, installs, enabled });
+  let triage = brief.triage ?? null;
+  let resumedWorkflow = null;
+  let savedScope = null;
+  if (resumeSlug) {
+    const runDir = join(cwd, "docs", "plans", resumeSlug);
+    const saved = readRunTriage(runDir);
+    if (saved.warning) warn(`WARN: --resume: ${saved.warning}`);
+    triage = saved.triage;
+    savedScope = readRunScope(join(runDir, ".checkpoint"));
+    if (triage || savedScope) resumedWorkflow = readRunWorkflow(join(runDir, ".checkpoint"));
+  }
+  const triaged = selectByTriage({
+    triage, recipes, requiredPhases: policyDoc.requires_phases ?? [], policyName: policyName.name, profileDefault: effective.profile_default_workflow,
+  });
+  const resolvedName = resolveWorkflowName({
+    args,
+    activeWorkflow: local?.active_workflow ?? null,
+    recipes,
+    signals: signals.degraded ? null : signals,
+    profileDefault: effective.profile_default_workflow,
+    triaged,
+    resumedWorkflow,
+  });
+  warnAll(resolvedName.warnings ?? []);
+  if (resolvedName.halt) return { plan: null, prints, warnings, halt: resolvedName.halt };
+  if (resolvedName.print) prints.push(resolvedName.print);
+
+  const located = locateRecipe(resolvedName.name, recipes);
+  if (!located.recipe) return { plan: null, prints, warnings, halt: located.halt };
+  if (located.recipe.error) {
+    return { plan: null, prints, warnings, halt: `❌ Workflow '${resolvedName.name}' could not be parsed.\n   ${located.recipe.error}\n   File: ${located.recipe.file}` };
+  }
+
+  const schemaErrors = validateWorkflow(located.recipe.doc);
+  if (schemaErrors.length) {
+    return { plan: null, prints, warnings, halt: `❌ Workflow '${resolvedName.name}' failed schema validation.\n   Errors: ${schemaErrors.join("; ")}\n   File: ${located.recipe.file}` };
+  }
+
+  const normalized = normalizePhases(located.recipe.doc.phases);
+  const cycleErrors = validateAcyclic(normalized, resolvedName.name, located.recipe.file);
+  if (cycleErrors.length) return { plan: null, prints, warnings, halt: `❌ ${cycleErrors.join("\n❌ ")}` };
+
+  const scopeGated = normalized.filter((p) => p.gate?.scope === true).map((p) => p.name);
+
+  // ---- Step 0c applied + Step 1b skip_phases
+  const skip = applySkipRules(signals, {
+    args,
+    phases: normalized.flatMap((p) => (Array.isArray(p.parallel) ? p.parallel : [p.name])),
+    forceBa: flag(args, "--force-ba"),
+    disabled: flag(args, "--no-skip-rules"),
+    scopeGated,
+  });
+  const skipPrint = renderSkipPrint(skip.applied, skip.withheld);
+  if (skipPrint) prints.push(skipPrint);
+
+  const skipNames = [...skip.applied.map((a) => a.phase_skipped), ...(effective.skip_phases ?? [])];
+  const built = buildResolvedPhases({ phases: normalized, extraPhases: effective.extra_phases, skipPhases: skipNames, workflowName: resolvedName.name, file: located.recipe.file });
+  warnAll(built.warnings);
+  if (built.halt) return { plan: null, prints, warnings, halt: built.halt };
+  prints.push(renderWorkflowPrint(resolvedName.name, built.phases));
+
+  // ---- Step 1d-scope: the limits the scope gate will judge the real diff by
+  const scopeOverride = Object.hasOwn(effective.scope_limits, resolvedName.name) ? effective.scope_limits[resolvedName.name] : null;
+  if (scopeOverride && !scopeGated.length) warn(`WARN: scope_limits.${resolvedName.name}: this recipe has no scope check — ignored`);
+  let scope = null;
+  if (built.phases.some((p) => p.gate?.scope === true)) {
+    const own = { max_files: null, max_loc: null, ...located.recipe.doc.scope };
+    scope = { ...own, ...scopeOverride, sensitive_paths: [...new Set([...SCOPE_SENSITIVE_PATHS, ...effective.sensitive_paths])] };
+    // A resumed run is judged by the limits saved in its _run.json, so these would mislead.
+    const saved = resumeSlug && existsSync(join(cwd, "docs", "plans", resumeSlug, ".checkpoint", "_run.json"));
+    if (!saved) {
+      prints.push(renderScopePrint(scope));
+      if (scopeOverride && Object.keys(scopeOverride).length) {
+        prints.push(`🔧 Scope limits overridden by ${PROJECT_DIR}/sdlc.local.yaml: ${renderLimits(scope)} (was ${renderLimits(own)})`);
+      }
+    }
+  }
+
+  // The push checks follow what the run promised at its start, whatever recipe a resume picks.
+  if (savedScope) scope = savedScope;
+
+  // A recipe names PHASES; the core manifest binds the agent. A phase nothing binds is not a
+  // crash — the orchestrator's 3a skips it — but it must be said before the run, not discovered
+  // as a silent gap in telemetry.
+  const bound = (name) => {
+    const m = effective.agents_per_phase?.[name];
+    return typeof m === "string" ? Boolean(m) : Boolean(m && typeof m === "object" && Object.values(m).some(Boolean));
+  };
+  for (const name of built.phases.flatMap((p) => (Array.isArray(p.parallel) ? p.parallel : [p.name]))) {
+    if (!bound(name)) warn(`WARN: phase '${name}' in workflow '${resolvedName.name}' has no agent bound in the core manifest — it will be skipped`);
+  }
+
+  // The agents THIS run dispatches: the resolved workflow's phases (after skips, parallel groups
+  // flattened) mapped through the core roster. Narrower than `agentsBound(agents_per_phase)`,
+  // which also names agents for phases this recipe never runs.
+  const dispatchedAgents = new Set();
+  for (const name of built.phases.flatMap((p) => (Array.isArray(p.parallel) ? p.parallel : [p.name]))) {
+    const mapping = effective.agents_per_phase?.[name];
+    if (typeof mapping === "string") dispatchedAgents.add(mapping);
+    else if (mapping && typeof mapping === "object") {
+      for (const a of Object.values(mapping)) if (typeof a === "string") dispatchedAgents.add(a);
+    }
+  }
+
   const skippedPhases = new Map([
     ...(effective.skip_phases ?? []).map((p) => [p, "skip_phases"]),
     ...skip.applied.map((a) => [a.phase_skipped, `skip rule '${a.rule}'`]),
@@ -944,12 +1008,20 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
       available: availableNames(recipes),
       shadowed: located.shadowed,
       resolved_phases: resolvedPhases,
+      spec_file: phaseNames(resolvedPhases).includes("business_analysis") ? "01-business-analysis.md" : "_brief.md",
+    },
+    triage: triaged && {
+      values: triage,
+      row: triaged.halt ? 2 : triaged.row,
+      recipe: triaged.name ?? null,
+      overridden: resolvedName.name !== triaged.name,
     },
     policy: policyBlock,
+    scope,
     profile: {
       agents_per_phase: effective.agents_per_phase,
       convention_skills: effective.convention_skills,
-      phase_prompts_injection: { ...effective.phase_prompts_injection, ...skip.injections },
+      phase_prompts_injection: joinInjections(effective.phase_prompts_injection, skip.injections),
       post_pipeline_checks: effective.post_pipeline_checks,
       heal_checks: effective.heal_checks,
       phase_command_overrides: effective.phase_command_overrides,

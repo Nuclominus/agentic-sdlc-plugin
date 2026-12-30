@@ -480,6 +480,14 @@ convention_skills:
   - android-foundation:android-data
   - android-foundation:android-navigation
 
+# In a recipe with a scope gate, a change to any of these runs security however small it is.
+sensitive_paths:
+  - 'AndroidManifest\.xml$'
+  - network_security_config
+  - proguard
+  - consumer-rules
+  - '\.keystore$'
+
 extra_phases: []
 pre_phase_commands: []
 

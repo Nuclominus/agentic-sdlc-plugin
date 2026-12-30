@@ -49,6 +49,22 @@ test("run.schema accepts a resolved phase list", () => {
   assert.ok(v({ task_slug: "x", workflow: "default", resolved_phases: [{ name: "qa", kind: "plain", aspects: null }] }));
 });
 
+test("run.schema accepts resolved scope limits, null meaning none, and rejects a partial block", () => {
+  const v = compile("schemas/run.schema.json");
+  const run = (scope) => v({ task_slug: "x", workflow: "quick-fix", resolved_phases: [{ name: "qa", kind: "plain" }], scope });
+  assert.ok(run({ max_files: 5, max_loc: null, sensitive_paths: ["auth"] }));
+  assert.equal(run({ max_files: 5, max_loc: 200 }), false);
+  assert.equal(run({ max_files: 0, max_loc: 200, sensitive_paths: ["auth"] }), false);
+  assert.equal(run({ max_files: 5, max_loc: 200, sensitive_paths: [] }), false);
+});
+
+test("manifest.schema takes sensitive_paths from a foundation, not from a framework", () => {
+  const v = compile("schemas/manifest.schema.json");
+  const doc = { stack: "demo", priority: 100, sensitive_paths: ["vault"] };
+  assert.ok(v({ ...doc, kind: "foundation", aspects: ["android"], detect: { any: [{ file_exists: "x" }] } }), JSON.stringify(v.errors));
+  assert.equal(v({ ...doc, kind: "framework", enriches_aspect: "network", dependency: "a.b" }), false);
+});
+
 test("workflow.schema accepts a phase with a heal block", () => {
   const v = compile("schemas/workflow.schema.json");
   assert.ok(v({ name: "xx", phases: [{ name: "development", heal: { max_attempts: 2 } }] }));
@@ -472,3 +488,9 @@ test("the cost cap is resolved in the command, never in prose", () => {
 // RETIRED — see caps.test.mjs, "an exact recipe name beats '*', and both beat the recipe" and
 // "a missing key is NOT an override". Precedence is now executable rather than documented.
 
+
+test("the scope gate's description names every reason the phase runs", () => {
+  const text = readFileSync(join(REPO, "schemas", "workflow.schema.json"), "utf8");
+  const gate = /"description": "(Scope gate\.[^"]*)"/.exec(text)[1];
+  for (const reason of [/larger/, /sensitive path/, /secret word/, /cannot be measured/]) assert.match(gate, reason);
+});

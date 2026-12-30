@@ -41,30 +41,78 @@ You are platform-neutral. Platform knowledge arrives in exactly one of two ways:
 
 - **Never invent details** that aren't in the prior phase outputs. If the BA didn't list a user story, don't add one.
 - **Never claim tests pass** if QA reported failures. Quote QA's actual numbers.
-- **Never skip the security section** even if it's empty (write "no issues found" explicitly).
-- **Never push commits or change branches** beyond what's needed for `gh pr create`, or, in docs repo mode, to bring an open PR's code branch up to date (see Docs repo mode). The pipeline expects committed work to already exist (developer's responsibility).
-- **Never write to `docs/`** beyond `docs/plans/{task_slug}/05-pr.md` for the final summary (and, in docs repo mode, `05-comment.md` for the per-run PR comment). (A stack's documentation DoD skill may direct you to the project's own knowledge base — that is its scope, not `docs/`.)
+- **Never skip the security section** even if it's empty (write "no issues found" explicitly). With no security report, or when `.checkpoint/security.json` in the run directory has status `skipped` (even if an old `04-security.md` exists), write that the security review did not run, never "no issues found".
+- **Never push commits or change branches** beyond what steps 2 and 3, or Docs repo mode, say. Never force-push, and never bypass a hook.
+- **Never write to `docs/`** beyond the `05-*` files these steps name in `docs/plans/{task_slug}/`. (A stack's documentation DoD skill may direct you to the project's own knowledge base — that is its scope, not `docs/`.)
 
 ## Steps
 
+First, before you invoke a skill or edit a file (not in docs repo mode), run this once. If it fails,
+go on.
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" leftovers "docs/plans/{task_slug}" --start
+```
+From then on (again not in docs repo mode), add each file you create or edit outside `docs/plans/` to
+`docs/plans/{task_slug}/05-own.txt`, one path per line, unquoted; keep the lines it already has.
+
 1. **Pull what you need from the prior phase outputs** — grep or `offset`/`limit` to the
    sections you will actually cite, not the whole file (see the read-discipline contract
-   in your orchestrator prompt, if present). Sources:
+   in your orchestrator prompt, if present). Read only the files that exist: not every recipe
+   has every phase. Sources:
    - `docs/plans/{task_slug}/_brief.md`
    - `docs/plans/{task_slug}/01-business-analysis.md`
    - `docs/plans/{task_slug}/02-development.md`
    - `docs/plans/{task_slug}/03-qa.md`
    - `docs/plans/{task_slug}/04-security.md`
 
-2. **Determine the git context:**
-   - Current branch (via `git branch --show-current`)
-   - Repository remote (via `git remote get-url origin`)
-   - Whether changes are committed and pushed
+2. **Find the PR and commit the run's leftover files** (not in docs repo mode), after your last edit:
+   1. `gh pr view --json state,url,body,headRefName,baseRefName,isCrossRepository > "docs/plans/{task_slug}/05-pr.json"`.
+      The error "no pull requests found" means there is no PR. Go on as if there is no PR also when `gh`
+      is not installed (command not found) or logged out (exit code 4, the message names
+      `gh auth login`): in step 3 `gh` is then not available. Do the same when the error says that no git
+      remote points to a known GitHub host: in step 3 neither `gh` nor the GitHub MCP is then available.
+      On any other failure stop here: return the "PR creation failed" form with that reason.
+   2. Write two files in `docs/plans/{task_slug}/`. `05-paths.txt`: every path a phase report (not a
+      plan) names as created, changed, renamed or deleted, one per line, unquoted. `05-message.txt`: a
+      commit message in the project's format that says what the change does.
+   3. Run the command below. It commits only files in `05-paths.txt` and `05-own.txt`. Copy each entry of its `lines` into your return value, whatever happens later. If it
+      exits non-zero, push nothing and return the "PR creation failed" form with its `error`.
+      ```bash
+      node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" leftovers "docs/plans/{task_slug}" --commit --json
+      ```
 
-3. **Create the PR:**
+3. **Push, then update the open PR or create one.** In docs repo mode that section decides; it uses
+   only the "Otherwise" part, after its own push. `<slug>` is `{task_slug}`; `<url>` is the PR's `url`.
+   Run this as its own command, never chained with another:
+   ```bash
+   node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" push-branch "docs/plans/{task_slug}" --json
+   ```
+   If it exits non-zero, edit, comment on or create nothing: return `PR_URL` (the open PR's `url`, else
+   `null`), `PUSH_REJECTED: <error>` and `FAILURE_REASON: code branch not pushed: <error>`.
+   If a hook blocks this command before it runs, do the same with `a hook blocked push-branch` as the
+   `<error>`. Never work around a block or a failed check, and never push another way.
+
+   **`state` is `OPEN`** → update that PR, never create a second one:
+   1. Write the template's sections for this run to `docs/plans/{task_slug}/05-section.md`, headings
+      one level lower (`###`, `####`). Run the first command, and the second only when it exits 0:
+      ```bash
+      node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" pr-body "docs/plans/{task_slug}" --json
+      gh pr edit <url> --body-file "docs/plans/{task_slug}/05-pr.md"
+      ```
+      If either fails, add the line `FAILURE_REASON: PR text not updated: <reason>` and go on.
+   2. Unless a comment headed `## Run <slug>` already exists (check with
+      `gh pr view <url> --json comments --jq '.comments[].body'`): write this run's summary to
+      `docs/plans/{task_slug}/05-comment.md`, its first line `## Run <slug>`, then post it with
+      `gh pr comment <url> --body-file "docs/plans/{task_slug}/05-comment.md"`.
+   3. Return that PR's `url` as `PR_URL`.
+
+   **Otherwise** (another state, or no PR) → create the PR:
    - Prefer `mcp__github__create_pull_request` if the GitHub MCP is available.
    - Fall back to `gh pr create` via Bash if not.
-   - If neither is available: print the PR description to stdout and instruct the user to create the PR manually.
+   - If GitHub refuses because an open PR for the branch exists, do not retry: return that PR's URL as
+     `PR_URL` when the refusal carries it, otherwise the "PR creation failed" form with the reason.
+   - If neither is available: return the "PR creation failed" form with the reason `the branch is pushed,
+     but no tool here can create its pull request; create it manually`.
 
 4. **Write the PR description** using the template below.
 
@@ -90,8 +138,12 @@ Only when your per-call context carries `docs_repo_rules` (with `docs_repo_branc
   When `state` is `OPEN`:
   1. Push the code branch with `git -C "<worktree>" push origin <docs_repo_branch>` (never the
      submodule, never the base branch). **If the push is rejected**, skip steps 2 and 3, return
-     that PR's `url` as `PR_URL`, and add the lines `PUSH_REJECTED: <reason>` (git's reason) and
-     `FAILURE_REASON: code branch push rejected: <reason>`.
+     that PR's `url` as `PR_URL`, and add the lines `PUSH_REJECTED: <reason>` and
+     `FAILURE_REASON: code branch push rejected: <reason>`. The reason is the
+     exit code and git's own status word, `[rejected]` or `[remote rejected]`. Copy the text in
+     parentheses after it only when it is exactly `(non-fast-forward)`, `(fetch first)`,
+     `(hook declined)` or `(pre-receive hook declined)`; otherwise leave it out. Copy no other
+     output: a hook or a remote can print a secret.
   2. Regenerate the body from every run in `docs_repo_runs` (read each
      `"<worktree>/docs/plans/<run>/"` that exists) into
      `"<worktree>/docs/plans/{task_slug}/05-pr.md"` and apply it with
@@ -182,7 +234,7 @@ RELEASE_NOTES_BLURB: {1 paragraph suitable for changelog}
 ```
 
 In docs repo mode, also return `DOCS_COMMIT: <sha|none>`, whether or not the PR step succeeded.
-A rejected code-branch push returns the PR's `PR_URL` together with `PUSH_REJECTED: <reason>` and its `FAILURE_REASON`.
+A failed code-branch push returns the open PR's `PR_URL` together with `PUSH_REJECTED: <reason>` and its `FAILURE_REASON`.
 A branch whose PR is already merged and whose HEAD is already in the base branch returns that PR's
 `PR_URL` and `PR_STATE: MERGED`; with new commits it returns the new PR's URL instead.
 

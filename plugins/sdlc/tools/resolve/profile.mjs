@@ -138,6 +138,8 @@ export function mergeProfiles({ primary, active = {}, additive = [], vanilla = n
       skip_phases: [],
       extension_skills: [],
       cost_caps: {},
+      scope_limits: {},
+      sensitive_paths: [],
       profile_default_workflow: primary?.workflow ?? null,
     },
     errors,
@@ -435,6 +437,47 @@ export function parseCostCaps(raw, warnings = []) {
   return out;
 }
 
+const SCOPE_LIMIT_KEYS = ["max_files", "max_loc"];
+
+/** 1b-scope — per-recipe scope limits. As in `parseCostCaps`, `null` is a value: no limit. */
+export function parseScopeLimits(raw, warnings = []) {
+  const out = {};
+  if (raw === undefined) return out;
+  if (!isPlainObject(raw)) {
+    warnings.push("WARN: scope_limits must be a mapping — ignored");
+    return out;
+  }
+  for (const [name, entry] of Object.entries(raw)) {
+    if (!isPlainObject(entry)) {
+      warnings.push(`WARN: scope_limits.${name} must be a mapping — ignored, using the recipe's own limits`);
+      continue;
+    }
+    out[name] = {};
+    for (const [key, value] of Object.entries(entry)) {
+      if (!SCOPE_LIMIT_KEYS.includes(key)) warnings.push(`WARN: scope_limits.${name}: unknown limit '${key}' — ignored. Supported: ${SCOPE_LIMIT_KEYS.join(", ")}`);
+      else if (value === null || (Number.isInteger(value) && value >= 1)) out[name][key] = value;
+      else warnings.push(`WARN: scope_limits.${name}.${key} must be an integer >= 1 or null — ignored, using the recipe's own limit`);
+    }
+  }
+  return out;
+}
+
+/** Extra sensitive-path patterns, from a foundation manifest or the project; `where` names the source. */
+export function parseSensitivePaths(raw, warnings = [], where = "sensitive_paths") {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) {
+    warnings.push(`WARN: ${where} must be a list of patterns — ignored`);
+    return [];
+  }
+  return raw.filter((pattern, i) => {
+    try {
+      if (typeof pattern === "string" && pattern.trim() && new RegExp(pattern, "i")) return true;
+    } catch { /* reported below */ }
+    warnings.push(`WARN: ${where}[${i}] is not a valid pattern — ignored`);
+    return false;
+  });
+}
+
 /**
  * 1b-ext — the Project Extension Manifest's per-agent skill mapping.
  *
@@ -512,7 +555,7 @@ export function parseExtensionSkills(raw, { availableSkills = null, unavailableP
  */
 export const KNOWN_LOCAL_KEYS = new Set([
   "post_pipeline_checks", "heal_checks", "phase_command_overrides", "extra_phase_prompts",
-  "skip_phases", "convention_skills_extra", "extensions", "cost_caps",
+  "skip_phases", "convention_skills_extra", "extensions", "cost_caps", "scope_limits", "sensitive_paths",
   "active_workflow", "active_policy", "frameworks", "default_variant",
   "docs_repo", "worktrees_dir", "base_branch", "runs_archive", "runs_archive_max_file_mb", "landing",
 ]);
@@ -650,6 +693,13 @@ export function applyLocalOverrides(profile, local, opts = {}) {
     next.cost_caps = parseCostCaps(local.cost_caps, warnings);
     const n = Object.keys(next.cost_caps).length;
     if (n) applied.cost_caps = `${n} override(s)`;
+  }
+  // Not listed in `applied`: the plan prints the limits that take effect, and only for this recipe.
+  if ("scope_limits" in local) next.scope_limits = parseScopeLimits(local.scope_limits, warnings);
+  if ("sensitive_paths" in local) {
+    const extra = parseSensitivePaths(local.sensitive_paths, warnings, "sensitive_paths");
+    next.sensitive_paths = uniq([...(next.sensitive_paths ?? []), ...extra]);
+    if (extra.length) applied.sensitive_paths = `${extra.length} pattern(s) added`;
   }
 
   // An unknown key used to be ignored in complete silence, so a stale `frameworks:` block —

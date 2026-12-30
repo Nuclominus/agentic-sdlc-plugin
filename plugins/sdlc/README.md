@@ -17,7 +17,7 @@ sdlc/
 ├── skills/{pipeline-orchestrator,brief,ask,aar,init,doctor,list-stacks,
 │           create-pluguin}/SKILL.md
 ├── workflows/{default,bugfix,hotfix,refactor,docs-only,
-│             analysis,testing,debug}.yaml + RESOLVER.md
+│             analysis,testing,debug,quick-fix}.yaml + RESOLVER.md
 ├── manifest.yaml                            # stack: vanilla — the ONLY agents_per_phase map
 ├── config/{models/<host>.yaml,agent-migrations.json,aspects.yaml}
 ├── tools/{resolve,run,usage,report,rollup,   # shipped runtime, called by the orchestrator
@@ -89,7 +89,7 @@ A single skill (`pipeline-orchestrator`) runs every pipeline:
 
 1. **Dependency preflight** — aggregate `runtime-dependencies.json` across all plugins (cached).
 2. **Detect** — glob `**/manifest.yaml`, split by `kind`, evaluate each foundation's `detect` rules, resolve a winner per aspect + a PRIMARY profile.
-3. **Resolve workflow** — discover recipes via `**/workflows/*.yaml`; precedence `--workflow=` > `sdlc.local.yaml` > profile `workflow:` > `default`.
+3. **Resolve workflow** — discover recipes via `**/workflows/*.yaml`; precedence `--workflow=` > a recipe named in the request > the brief's `triage` > `sdlc.local.yaml` > `match:` > profile `workflow:` > `default`.
 4. **Execute phases** — in order, dispatching `agents_per_phase[phase]`; aspect-aware phases fan out per aspect; supports review-loops and parallel groups. Each phase returns a compact summary; detail goes to `docs/plans/{slug}/0X-<phase>.md`.
 5. **Finish** — run `post_pipeline_checks`; write `_telemetry.json`.
 6. **Docs repo mode** (opt-in, `docs_repo` set) — the run happens in a task worktree; at the end the orchestrator shows the branch's land handoff and asks whether to land now. `tools/land` (fronted by `/sdlc:land`) owns setup, landing, abandon, cleanup and the run archive. See [How it works](../../docs/WORKFLOW.md#6-docs-repo-and-parallel-worktrees-opt-in).
@@ -114,7 +114,7 @@ The dependency is resolved **by plugin name, not by marketplace** (`tools/resolv
 
 ## Project overrides
 
-The orchestrator honors a project-level `.sdlc/sdlc.local.yaml`. The supported top-level keys are exactly `post_pipeline_checks`, `phase_command_overrides`, `extra_phase_prompts`, `skip_phases`, `convention_skills_extra`, `extensions` (the Project Extension Manifest), `cost_caps`, `heal_checks`, `active_workflow`, `active_policy`, `frameworks` (ADR-0027 — `disable` only) and `default_variant` (read by the foundation's check commands, not the core — ADR-0039), `docs_repo`, `worktrees_dir`, `base_branch`, `runs_archive` and `runs_archive_max_file_mb` (read by `tools/land`, not the orchestrator — ADR-0044, ADR-0047). Anything else is reported once per run as an unknown key, so this list and `KNOWN_LOCAL_KEYS` in `tools/resolve/profile.mjs` must stay in step — see [Configuration & Local Overrides](../../docs/CONFIGURATION.md#local-overrides).
+The orchestrator honors a project-level `.sdlc/sdlc.local.yaml`. The supported top-level keys are exactly `post_pipeline_checks`, `phase_command_overrides`, `extra_phase_prompts`, `skip_phases`, `convention_skills_extra`, `extensions` (the Project Extension Manifest), `cost_caps`, `scope_limits` and `sensitive_paths` (the scope check of `quick-fix` — ADR-0056), `heal_checks`, `active_workflow`, `active_policy`, `frameworks` (ADR-0027 — `disable` only) and `default_variant` (read by the foundation's check commands, not the core — ADR-0039), `docs_repo`, `worktrees_dir`, `base_branch`, `landing`, `runs_archive` and `runs_archive_max_file_mb` (read by `tools/land`, not the orchestrator — ADR-0044, ADR-0047). Anything else is reported once per run as an unknown key, so this list and `KNOWN_LOCAL_KEYS` in `tools/resolve/profile.mjs` must stay in step — see [Configuration & Local Overrides](../../docs/CONFIGURATION.md#local-overrides).
 
 ---
 

@@ -20,7 +20,7 @@ Both fire on `Write|Edit`. Test sources (`src/test/**`, `src/androidTest/**`, `*
 
 | Hook | Script | Purpose | Behaviour |
 |------|--------|---------|-----------|
-| git-guard | the foundation's `hooks/git-guard.sh` (via `validate-logging.sh`) | Gates `git commit`, `git push` and `gh pr create` on `logging.md` (ADR-0020) | **Blocking** — exit 2 with a `file:line` report; **never edits code** |
+| git-guard | the foundation's `hooks/git-guard.sh` (via `validate-logging.sh`) | Gates `git commit`, `git push`, `gh pr create` and the documentation phase's `run/cli.mjs push-branch` on `logging.md` (ADR-0020) | **Blocking** — exit 2 with a `file:line` report; **never edits code** |
 
 `kotlin-guard.sh` is `PostToolUse(Edit|Write)`, so it only ever sees files edited **through those
 tools**. A hand edit, a `sed` in a Bash call, a merge, a rebase or a cherry-pick reaches the commit

@@ -96,6 +96,10 @@ like "do not relax detekt rules" does not unlock the guard (#258). Its denial se
 BLOCKERS line of its hand-off, not to an operator who is absent in sub-agents and headless runs
 (#337).
 
+`sensitive_paths` in the manifest ([[decisions/ADR-0056-a-fix-brief-carries-its-triage]]) adds
+`AndroidManifest.xml`, `network_security_config`, `proguard`, `consumer-rules` and `*.keystore` to the
+core list: a small fix that touches one of them always gets the security phase.
+
 `role_expertise.project-researcher` (#260) points the on-demand researcher at `.obsidian-vault/`
 first, then at the `:feature:*` module map from `settings.gradle(.kts)`, `@Serializable` routes and
 the DI modules. It uses the Glob tool rather than shell globs, because the researcher's Bash guard
@@ -133,6 +137,8 @@ the resolver emits each `role_expertise.<role>.rules` path **absolute** instead.
 - [[decisions/ADR-0052-a-mandatory-verification-skill-needs-a-check-to-run]] — the business
   analyst no longer runs `verification-before-completion` as a mandatory skill; a role gets it
   only when its deliverable has a runnable check.
+- [[decisions/ADR-0056-a-fix-brief-carries-its-triage]] — the scope check of `quick-fix`, which reads
+  this plugin's `sensitive_paths`.
 
 ## Change history
 _Backlinks from `changes/` accumulate here._

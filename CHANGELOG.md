@@ -4,10 +4,29 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 ## [Unreleased]
 
-`sdlc` `3.9.1` → `3.10.0`, `android-foundation` `3.5.1` → `3.5.2`.
+`sdlc` `3.9.1` → `3.10.0`, `android-foundation` `3.5.1` → `3.6.0`.
 
 ### Added
 
+- **A brief can carry a triage, and the recipe is picked from it** (ADR-0056). An optional `triage`
+  block in the brief's frontmatter says whether this is a fix, how wide and how risky it is, and
+  whether the cause is known. One fix with a known cause runs `quick-fix`; a sensitive or wide one runs
+  the profile's full recipe; more than five fixes halt. Triage ranks above `active_workflow` and below
+  `--workflow=NAME`; `--no-auto-workflow` turns it off. A resumed run with triage or a scope keeps its
+  recipe, and its push check stays on whatever `--workflow` names.
+- **Core recipe `quick-fix`**: development in one pass without plan approval, review, QA, then
+  security only when the finished change is over 5 files or 200 lines, touches a sensitive path, adds a
+  line with a secret word, or cannot be measured. Self-healing compares the one-pass development with
+  the commit it started from, so files it already committed count as its own. `fix-batch` is reserved and not available yet.
+- Recipe fields `scope: {max_files, max_loc}`, `gate: {scope: true}` and `plan: false`.
+- `.sdlc/sdlc.local.yaml` keys `scope_limits` (limits per recipe) and `sensitive_paths` (extra
+  patterns). A foundation manifest may ship `sensitive_paths`; `android-foundation` adds the manifest,
+  the network security configuration, shrinker rules and keystores.
+- For recipes with a scope, the run checks its commits for secret words before the push. An unresolved
+  one asks; a headless run stops with nothing pushed.
+- When a run is resumed before its documentation phase finished, a security skip is judged again.
+- `quick-fix` needs git 2.31.0 or newer; the documentation phase's commit step needs 2.25.0.
+- `run/cli.mjs` commands `scope`, `leftovers`, `push-branch` and `pr-body`.
 - `/sdlc:doctor` checks that the `jq` the plugins' hooks call can actually run. A `jq` that is missing
   or built for another CPU made most guard hooks skip their check without a message; the doctor now
   names the affected hooks and the fix. In its JSON this is `hook_tools`. The hooks are unchanged.
@@ -21,6 +40,36 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
   instead of comparing it with the matrix. In its JSON, `skill_catalogs[].version` is now a string
   and `latest` is new.
 - The dependency preflight prints the installed version of every plugin.
+
+The items below apply to existing recipes too; their phases and selection stay the same. The three items about
+the documentation phase describe runs outside docs repo mode, which keeps its own PR steps.
+
+- A logged-out `gh` no longer stops the documentation phase; it is treated like a missing one. With no
+  tool that can create the pull request, or a remote that is not on GitHub, the phase commits, pushes and
+  returns the description for a manual pull request.
+- The documentation phase updates the branch's open pull request instead of trying to create a second
+  one: it adds or replaces this run's section, leaves the rest of the text as it was, and posts one
+  comment per run with that run's summary.
+- The documentation phase commits files the run left uncommitted, but only those a phase report or its
+  own list names. It prints every committed path and lists what it left.
+- The documentation phase never commits or pushes to a base branch: the default branch of the remote,
+  the configured `base_branch`, the base of the open pull request, or `main`, `master`, `develop` and
+  `trunk`. A fork's own branch may still be pushed for its open pull request. It never prints the output of a git hook or remote:
+  a failure shows the step, the exit code and git's own push status.
+- The documentation phase scans every commit it is about to push for keys, with the patterns of the
+  secret guard. It asks the push target itself which commits it already has, at every push address; an
+  empty target gets the whole history scanned. A match, a target that cannot be asked, or a scan that
+  cannot run stops the push. The Android logging guard checks its push command like `git push`.
+- The pull request says when the security review did not run, instead of "no issues found".
+- The secret scan that development runs when `security` is skipped now prints only the matching word
+  with file and line, never the whole line, and uses `grep` instead of `rg`.
+- Prompts name the file that holds the requirements (`spec_file`): `_brief.md` when the recipe has no
+  business analyst, instead of a `01-business-analysis.md` that does not exist.
+
+### Fixed
+
+- When a skip-rule dropped `security`, its secret-scan instruction replaced the development text that
+  the foundation, its frameworks and `extra_phase_prompts` had supplied. The two are now joined.
 
 ## [4.8.0] — 2026-12-24
 

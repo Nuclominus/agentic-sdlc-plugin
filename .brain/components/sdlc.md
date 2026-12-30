@@ -97,6 +97,18 @@ the user and writes `docs/briefs/<slug>.md`. `/sdlc:start --brief=<path>` then t
 the file to `_brief.md`. The resolver halts on `--brief` combined with a description or `--resume`,
 and on a slug whose workspace already holds checkpoints.
 
+A brief may carry a `triage` block ([[decisions/ADR-0056-a-fix-brief-carries-its-triage]]).
+`resolve/triage.mjs` maps it to a recipe with a fixed table: one fix with a known cause runs the core
+recipe `quick-fix`, anything riskier or wider the profile's full recipe. In `quick-fix`, development
+is one pass (`plan: false`) and `security` has a scope gate: `run/cli.mjs scope` measures what the run
+changed since its start and scans it for secret words, and security is skipped only on an explicit
+`run_security: false`. The same command checks the run's commits before the push. Limits come from the
+recipe's `scope`, overridden by `scope_limits`; `sensitive_paths` adds patterns.
+
+Outside docs repo mode, the documentation phase of every recipe does its git work through `run/cli.mjs leftovers`,
+`push-branch` and `pr-body`: it commits only named files, never touches a base branch, updates an
+open pull request in place, and prints no hook or remote output.
+
 Questions about the project go to `/sdlc:ask-me` (#260,
 [[decisions/ADR-0043-project-qa-is-a-skill-fronting-a-read-only-researcher-agent]]). The `sdlc:ask`
 skill clarifies, fans out one to three read-only `project-researcher` agents (Structure / Rationale /
@@ -130,6 +142,10 @@ control neither, a constraint stated in Step 0a-1 and enforced doc-wide by sdlc-
   the orchestrator's whole Step 5b, see [[decisions/ADR-0014-the-run-tail-is-one-command]]; `loop` /
   `delta` — judge a policy loop round and prepare delta-review input, see
   [[decisions/ADR-0045-orchestration-policies]])
+- `plugins/sdlc/tools/run/scope.mjs` + `scope-measure.mjs` (scope check and push check; state in
+  `.checkpoint/_scope.json`) and `plugins/sdlc/tools/run/publish.mjs` (commit, push and PR text of the
+  documentation phase)
+- `plugins/sdlc/tools/resolve/triage.mjs` + `plugins/sdlc/workflows/quick-fix.yaml` (ADR-0056)
 - `plugins/sdlc/tools/resolve/digest.mjs` (`plan --digest`, `block`, `digest --from`) and
   `plugins/sdlc/tools/resolve/guard.mjs` (the worktree-guard check)
 - `plugins/sdlc/tools/resolve/policy.mjs` + `schemas/policy.schema.json` + `plugins/sdlc/policies/`
@@ -182,6 +198,7 @@ knowing before reading any report:
 - [[decisions/ADR-0048-pr-landing-mode]]
 - [[decisions/ADR-0049-pr-docs-first-landing-mode]]
 - [[decisions/ADR-0054-runs-are-priced-at-current-published-rates]]
+- [[decisions/ADR-0056-a-fix-brief-carries-its-triage]]
 
 ## Change history
 _Backlinks from `changes/` accumulate here._

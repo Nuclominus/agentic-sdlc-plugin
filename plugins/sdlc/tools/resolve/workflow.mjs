@@ -60,7 +60,7 @@ export function validateWorkflow(doc) {
   if (!isPlainObject(doc)) return ["workflow must be a mapping"];
 
   for (const key of Object.keys(doc)) {
-    if (!["name", "description", "match", "phases", "caps"].includes(key)) bad(`unknown property '${key}'`);
+    if (!["name", "description", "match", "phases", "caps", "scope"].includes(key)) bad(`unknown property '${key}'`);
   }
   if (typeof doc.name !== "string") bad("missing or non-string 'name'");
   else if (!NAME_RE.test(doc.name) || doc.name.length < 2 || doc.name.length > 40) bad(`'name' must be kebab-case, 2–40 chars (got '${doc.name}')`);
@@ -87,6 +87,17 @@ export function validateWorkflow(doc) {
     }
   }
 
+  if (doc.scope !== undefined) {
+    if (!isPlainObject(doc.scope)) bad("'scope' must be a mapping");
+    else {
+      if (Object.keys(doc.scope).length < 1) bad("'scope' must set at least one limit");
+      for (const [k, v] of Object.entries(doc.scope)) {
+        if (k !== "max_files" && k !== "max_loc") bad(`unknown property 'scope.${k}'`);
+        else if (!isInt(v) || v < 1) bad(`scope.${k} must be an integer >= 1`);
+      }
+    }
+  }
+
   if (!Array.isArray(doc.phases) || doc.phases.length < 1) { bad("'phases' must be a non-empty array"); return errors; }
   doc.phases.forEach((p, i) => validatePhase(p, i, bad));
   return errors;
@@ -104,13 +115,16 @@ function validatePhase(p, i, bad) {
     return;
   }
 
-  for (const k of Object.keys(p)) if (!["name", "when", "gate", "loop", "heal"].includes(k)) bad(`unknown property '${at}.${k}'`);
+  for (const k of Object.keys(p)) if (!["name", "when", "plan", "gate", "loop", "heal"].includes(k)) bad(`unknown property '${at}.${k}'`);
   if (typeof p.name !== "string" || !p.name.length) bad(`${at}.name is required`);
   if (p.when !== undefined && typeof p.when !== "string") bad(`${at}.when must be a string`);
+  if (p.plan !== undefined && typeof p.plan !== "boolean") bad(`${at}.plan must be a boolean`);
 
   if (p.gate !== undefined) {
     if (!isPlainObject(p.gate)) bad(`${at}.gate must be a mapping`);
-    else {
+    else if ("scope" in p.gate) {
+      if (p.gate.scope !== true || Object.keys(p.gate).length !== 1) bad(`${at}.gate with 'scope' must be exactly {scope: true}`);
+    } else {
       for (const k of Object.keys(p.gate)) if (!["after", "min_severity"].includes(k)) bad(`unknown property '${at}.gate.${k}'`);
       if (!Array.isArray(p.gate.after) || p.gate.after.length < 1) bad(`${at}.gate.after must list at least one phase`);
       else p.gate.after.forEach((a, j) => { if (typeof a !== "string" || !a.length) bad(`${at}.gate.after[${j}] must be a non-empty string`); });
@@ -417,8 +431,23 @@ export function matchNamedRecipe({ args = "", recipes = [] } = {}) {
   ] };
 }
 
+export function readRunWorkflow(checkpointDir) {
+  try {
+    const name = JSON.parse(readFileSync(join(checkpointDir, "_run.json"), "utf8"))?.workflow;
+    return typeof name === "string" && NAME_RE.test(name) ? name : null;
+  } catch { return null; }
+}
+
+/** The scope a run was started with, or null. */
+export function readRunScope(checkpointDir) {
+  try {
+    const scope = JSON.parse(readFileSync(join(checkpointDir, "_run.json"), "utf8"))?.scope;
+    return scope && typeof scope === "object" ? scope : null;
+  } catch { return null; }
+}
+
 /** Step 1 — the name precedence, tier by tier. */
-export function resolveWorkflowName({ args = "", activeWorkflow = null, recipes = [], signals = null, profileDefault = null } = {}) {
+export function resolveWorkflowName({ args = "", activeWorkflow = null, recipes = [], signals = null, profileDefault = null, triaged = null, resumedWorkflow = null } = {}) {
   const warnings = [];
   const explicit = /--workflow=([^\s]+)/.exec(String(args));
   if (explicit) return { name: explicit[1], tier: "--workflow", autoselected: false, print: null, warnings };
@@ -427,10 +456,17 @@ export function resolveWorkflowName({ args = "", activeWorkflow = null, recipes 
   if (named) warnings.push(...named.warnings);
   if (named?.name) return { name: named.name, tier: "named_in_prose", autoselected: false, print: named.print, warnings };
 
+  if (resumedWorkflow) return { name: resumedWorkflow, tier: "resume", autoselected: false, print: null, warnings };
+  const noAuto = /--no-auto-workflow\b/.test(String(args));
+  if (triaged && !noAuto) {
+    if (triaged.halt) return { halt: triaged.halt, warnings };
+    return { name: triaged.name, tier: "triage", autoselected: true, print: triaged.print, warnings };
+  }
+
   if (activeWorkflow) return { name: activeWorkflow, tier: "active_workflow", autoselected: false, print: null, warnings };
   // An abstaining auto-select (ADR-0040) still owes its print; the name comes from tier 4.
   let withheldPrint = null;
-  if (signals && !/--no-auto-workflow\b/.test(String(args))) {
+  if (signals && !noAuto) {
     const auto = autoSelect(recipes, signals, args);
     if (auto?.name) return { name: auto.name, tier: "auto", autoselected: true, satisfied: auto.satisfied, print: auto.print, warnings };
     if (auto) withheldPrint = auto.print;

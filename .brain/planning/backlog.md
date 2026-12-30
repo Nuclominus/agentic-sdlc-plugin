@@ -127,6 +127,8 @@ materially with no regression in the eventual review/test verdict; the summariza
 cheap (Haiku-tiered). May warrant an ADR (changes the review-loop contract).
 
 ### E8 — Micro-task batching (shared session for 3–5 bugfixes) *(feature; from plan §1.3)*
+> Superseded design: `fix-batch`, PR-2 of [[planning/f2-small-fix-triage]]. `/sdlc:batch` is broken (K3-c), so it is not the base.
+
 Extend the existing `/sdlc:batch` parallel command with a mode that **auto-groups 3–5 trivial
 bugfixes into a single agent session**, so project context (system prompt + Second Brain load +
 framework rules) is initialized once and its cost amortized across every resolved ticket instead of
@@ -150,12 +152,26 @@ workflow recipe expressing `Dev ∥ QA` after BA; measured wall-clock reduction 
 feature with review/test verdicts unchanged. Likely needs an ADR (new concurrency contract).
 
 ### F2 — Fast-track bugfix DAG (LOC-gated) *(from plan §2.2)*
+> Superseded design: [[planning/f2-small-fix-triage]] and [[decisions/ADR-0056-a-fix-brief-carries-its-triage]]. PR-1 implemented; PR-2 and PR-3 owed.
+
 An ultra-short micro-fix recipe that trims the pipeline DAG for trivial changes. The orchestrator
 uses telemetry (`/sdlc:doctor`, `LOC_TOUCHED`) to classify a change and, when
 `LOC_TOUCHED < 20 AND NO_ARCHITECTURE_CHANGES`, bypasses the heavy analytical phases and runs
 `Dev → QA → Docs`. Pairs with E8 (batching) and G1 (self-healing) for the trivial-change lane.
 **DoD:** a gated workflow recipe with an explicit, logged trigger threshold; trivial fixes skip
 BA/Security while non-trivial changes still take the full pipeline (no silent under-review).
+
+### F2-a — Remove the scope check's own commit scan *(needs real quick-fix runs)*
+`scanCommits`, `secret_history`, `scope --history` and `classify` let the developer mark a word in an
+undone commit as harmless or real. Once real `quick-fix` runs exist, check in their `_scope.json` and
+remediation reports whether anything was ever classified. If not, remove them; the push check stays.
+
+### F2-b — Old gaps of the secret hook on a plain `git push`
+`pre-commit-guard.sh` as a hook allows everything when `jq` is missing or cannot run. Its file list skips
+renamed files (`--diff-filter=ACM`), quoted paths (spaces are fine, non-ASCII is not) and a branch with
+neither an upstream nor `origin/HEAD`; a local upstream is a wrong base; it reads the disk, not the
+commits; a match early in a large file can be lost to `pipefail`. `--push` has none of these: consider
+running it for plain pushes too.
 
 ---
 

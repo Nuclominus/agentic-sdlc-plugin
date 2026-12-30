@@ -76,23 +76,41 @@
                 "type": "string",
                 "description": "Conditional expression evaluated after BA output (Iteration 3+). Example: 'complexity == large'."
               },
+              "plan": {
+                "type": "boolean",
+                "description": "Set to false to run the phase as one pass with no plan-approval pause: the approved brief, or the debugger's prescription, is the plan. Absent, development keeps its two passes."
+              },
               "gate": {
-                "type": "object",
-                "description": "Runtime dispatch gate. ACTIVE (orchestrator Step 3-gate). Before this phase is dispatched, the orchestrator parses the `ISSUES_FOUND: critical=N high=N medium=N low=N` line from each phase named in `after`. If no phase reported a finding at or above `min_severity`, this phase is recorded with checkpoint status `skipped` and never dispatched (zero tokens); otherwise it runs normally with the `after` phases' detailed report paths injected. Unlike `loop`, this is a ONE-WAY hand-off \u2014 the gated phase does not re-run the phases in `after`. Used by the `remediation` phase to route a read-only reviewer's Critical/High findings to the development agent.",
-                "required": ["after", "min_severity"],
-                "additionalProperties": false,
-                "properties": {
-                  "after": {
-                    "type": "array",
-                    "minItems": 1,
-                    "description": "Names of EARLIER phases whose compact summaries are parsed for severity counts. A phase listed here that did not run (skipped by a skip-rule or by sdlc.local.yaml) contributes no findings.",
-                    "items": { "type": "string", "minLength": 1 }
+                "description": "Runtime dispatch gate, in one of two shapes: severity ({after, min_severity}) or scope ({scope: true}).",
+                "oneOf": [
+                  {
+                    "description": "Runtime dispatch gate. ACTIVE (orchestrator Step 3-gate). Before this phase is dispatched, the orchestrator parses the `ISSUES_FOUND: critical=N high=N medium=N low=N` line from each phase named in `after`. If no phase reported a finding at or above `min_severity`, this phase is recorded with checkpoint status `skipped` and never dispatched (zero tokens); otherwise it runs normally with the `after` phases' detailed report paths injected. Unlike `loop`, this is a ONE-WAY hand-off \u2014 the gated phase does not re-run the phases in `after`. Used by the `remediation` phase to route a read-only reviewer's Critical/High findings to the development agent.",
+                    "type": "object",
+                    "required": ["after", "min_severity"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "after": {
+                        "type": "array",
+                        "minItems": 1,
+                        "description": "Names of EARLIER phases whose compact summaries are parsed for severity counts. A phase listed here that did not run (skipped by a skip-rule or by sdlc.local.yaml) contributes no findings.",
+                        "items": { "type": "string", "minLength": 1 }
+                      },
+                      "min_severity": {
+                        "enum": ["critical", "high", "medium", "low"],
+                        "description": "Lowest severity that opens the gate. `high` means critical>0 OR high>0."
+                      }
+                    }
                   },
-                  "min_severity": {
-                    "enum": ["critical", "high", "medium", "low"],
-                    "description": "Lowest severity that opens the gate. `high` means critical>0 OR high>0."
+                  {
+                    "type": "object",
+                    "description": "Scope gate. The phase is judged on the diff of this run, after the code is written, against the recipe's `scope` limits and the sensitive-path list. Verdict `within` skips the phase at no cost. The phase runs when the change is larger than the limits (`oversize`: the policy's `on_cap` decides whether the run goes on), touches a sensitive path or adds a line with a secret word (`sensitive`), or cannot be measured (`unknown`).",
+                    "required": ["scope"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "scope": { "const": true }
+                    }
                   }
-                }
+                ]
               },
               "loop": {
                 "type": "object",
@@ -145,6 +163,16 @@
             }
           }
         ]
+      }
+    },
+    "scope": {
+      "type": "object",
+      "description": "Size limits on the change this recipe is meant for, counted over all changed files and lines, tests included. Judged after the code is written by a phase with `gate: {scope: true}`. A project overrides them in sdlc.local.yaml under `scope_limits.<recipe>`. Raising or removing them never affects the sensitive-path check.",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "max_files": { "type": "integer", "minimum": 1, "description": "Most changed files before the scope verdict is `oversize`." },
+        "max_loc": { "type": "integer", "minimum": 1, "description": "Most changed lines before the scope verdict is `oversize`." }
       }
     },
     "caps": {

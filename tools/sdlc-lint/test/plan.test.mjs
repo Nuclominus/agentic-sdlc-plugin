@@ -15,6 +15,7 @@ import { detectWorktreeGuard, renderWorktreeGuardPrint } from "../../../plugins/
 import { makeFixture } from "./helpers/git-fixture.mjs";
 import { writeState } from "../../../plugins/sdlc/tools/land/state.mjs";
 import { digestEnvelope, digestFrom, planFileDir, blocksFrom, BLOCK_MARKERS, INLINE_LIMIT } from "../../../plugins/sdlc/tools/resolve/digest.mjs";
+import { SCOPE_SENSITIVE_PATHS } from "../../../plugins/sdlc/tools/resolve/skiprules.mjs";
 
 function write(file, content) {
   mkdirSync(join(file, ".."), { recursive: true });
@@ -2047,4 +2048,644 @@ test("goal: on core default the shipped policy refuses with the requires_phases 
     assert.ok(listed.includes("android-feature"), halt);
     assert.match(halt, /Pass --workflow=NAME to pick one, or choose another --policy\./);
   } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+// ---------------------------------------------------------------- the triage tier
+
+const TRIAGE_PRINT = "🧭 Triage: 1 fix, cause known, one area → 'quick-fix'. Override with --workflow=NAME.";
+const fixBrief = (count = 1) => ["---", "title: Tray thumbnail fades in from empty", "slug: tray-thumb", "narrative_language: en",
+  "triage:", "  kind: fix", "  surface: one-area", "  risk: none", "  proof: host", "  fixes:",
+  ...Array.from({ length: count }, (_, i) => `    - { id: F-${i + 1}, title: "fix ${i + 1}", cause: known }`),
+  "---", "Body.", ""].join("\n");
+
+function triageWorld({ brief = fixBrief(), ...opts } = {}) {
+  const w = world(opts);
+  const shipped = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "plugins", "sdlc", "workflows", "quick-fix.yaml");
+  mkdirSync(join(w.core, "workflows"), { recursive: true });
+  cpSync(shipped, join(w.core, "workflows", "quick-fix.yaml"));
+  const manifest = join(w.core, "manifest.yaml");
+  writeFileSync(manifest, readFileSync(manifest, "utf8").replace("  qa: qa-engineer\n",
+    "  qa: qa-engineer\n  review: reviewer\n  security: security-analyst\n  remediation: developer\n"));
+  write(join(w.proj, "docs", "briefs", "b.md"), brief);
+  const run = (args = "") => resolvePlan({ cwd: w.proj, args: `--brief=docs/briefs/b.md ${args}`, env: w.env });
+  const saved = (runJson, text = brief) => {
+    write(join(w.proj, "docs", "plans", "tray-thumb", "_brief.md"), text);
+    if (runJson) write(join(w.proj, "docs", "plans", "tray-thumb", ".checkpoint", "_run.json"), runJson);
+    return (args = "") => resolvePlan({ cwd: w.proj, args: `--resume=tray-thumb ${args}`, env: w.env });
+  };
+  return { w, run, saved, done: () => rmSync(w.dir, { recursive: true, force: true }) };
+}
+
+test("triage: a one-fix brief resolves quick-fix, reads the brief as its spec and says so once", () => {
+  const t = triageWorld();
+  try {
+    const { plan, halt, prints } = t.run();
+    assert.equal(halt, null);
+    assert.equal(plan.workflow.tier, "triage");
+    assert.equal(plan.workflow.name, "quick-fix");
+    assert.equal(plan.workflow.spec_file, "_brief.md");
+    assert.deepEqual(plan.triage, {
+      values: { kind: "fix", surface: "one-area", risk: "none", proof: "host", fixes: [{ id: "F-1", title: "fix 1", cause: "known" }] },
+      row: 4, recipe: "quick-fix", overridden: false,
+    });
+    assert.equal(prints.filter((p) => p === TRIAGE_PRINT).length, 1);
+  } finally { t.done(); }
+});
+
+test("triage: an override keeps the table's choice in the plan, marked, and prints no triage line", () => {
+  const t = triageWorld();
+  try {
+    for (const args of ["--workflow=demo-flow", "--no-auto-workflow"]) {
+      const { plan, halt, prints } = t.run(args);
+      assert.equal(halt, null, args);
+      assert.equal(plan.workflow.name, "demo-flow", args);
+      assert.equal(plan.workflow.spec_file, "01-business-analysis.md", args);
+      assert.equal(plan.triage.recipe, "quick-fix", args);
+      assert.equal(plan.triage.overridden, true, args);
+      assert.ok(!prints.some((p) => p.startsWith("🧭 Triage")), args);
+    }
+    assert.equal(t.run("--workflow=quick-fix").plan.triage.overridden, false, "asking for the same recipe changes nothing");
+  } finally { t.done(); }
+});
+
+test("triage: too many fixes halt unless the user picked the recipe", () => {
+  const t = triageWorld({ brief: fixBrief(6) });
+  try {
+    const halted = t.run();
+    assert.equal(halted.plan, null);
+    assert.match(halted.halt, /^❌ --brief: 6 fixes in one brief — the limit is 5\./);
+    const { plan, halt } = t.run("--workflow=demo-flow");
+    assert.equal(halt, null);
+    assert.deepEqual([plan.triage.row, plan.triage.recipe, plan.triage.overridden], [2, null, true]);
+  } finally { t.done(); }
+});
+
+test("triage: --policy=goal resolves the profile default, which halts when it does not qualify either", () => {
+  const good = triageWorld({ recipe: REVIEWED_RECIPE });
+  const bad = triageWorld();
+  try {
+    for (const t of [good, bad]) write(join(t.w.proj, ".sdlc", "sdlc-policies", "goal.yaml"), GOAL_YAML);
+    const { plan, halt, prints } = good.run("--policy=goal");
+    assert.equal(halt, null);
+    assert.equal(plan.workflow.name, "demo-flow");
+    assert.equal(plan.workflow.tier, "triage");
+    assert.deepEqual([plan.triage.row, plan.triage.recipe, plan.triage.overridden], [4, "demo-flow", false]);
+    assert.ok(prints.some((p) => p.includes("(policy 'goal' requires test, which 'quick-fix' does not run)")));
+
+    const refused = bad.run("--policy=goal");
+    assert.equal(refused.plan, null);
+    assert.match(refused.halt, /Policy 'goal' requires phase\(s\) review, test, which workflow 'demo-flow' does not run/);
+  } finally { good.done(); bad.done(); }
+});
+
+test("triage: --resume restores the recipe the run started with", () => {
+  const t = triageWorld();
+  try {
+    const { plan, halt } = t.saved({ workflow: "demo-flow" })();
+    assert.equal(halt, null);
+    assert.equal(plan.workflow.name, "demo-flow");
+    assert.equal(plan.workflow.tier, "resume");
+    assert.deepEqual([plan.triage.row, plan.triage.recipe, plan.triage.overridden], [4, "quick-fix", true]);
+  } finally { t.done(); }
+});
+
+test("triage: --resume without a usable saved recipe falls through to the table", () => {
+  const t = triageWorld();
+  try {
+    const { plan } = t.saved({ task_slug: "tray-thumb" })();
+    assert.equal(plan.workflow.tier, "triage");
+    assert.equal(plan.workflow.name, "quick-fix");
+  } finally { t.done(); }
+});
+
+test("triage: --resume of a run without triage ignores the saved recipe, as before", () => {
+  const t = triageWorld();
+  try {
+    for (const text of ["Plain description.\n", "---\ntitle: x\n---\nBody.\n"]) {
+      const { plan, warnings } = t.saved({ workflow: "quick-fix" }, text)();
+      assert.equal(plan.workflow.name, "demo-flow");
+      assert.equal(plan.workflow.tier, "profile_default");
+      assert.equal(plan.triage, null);
+      assert.ok(!warnings.some((x) => x.includes("_brief.md")));
+    }
+  } finally { t.done(); }
+});
+
+test("triage: a damaged saved triage is warned about on --resume, in prints too", () => {
+  const t = triageWorld();
+  try {
+    const { plan, prints, warnings } = t.saved({ workflow: "quick-fix" }, fixBrief().replace("risk: none", "risk: low"))();
+    assert.equal(plan.triage, null);
+    const want = "WARN: --resume: _brief.md: frontmatter `triage.risk` must be one of none, sensitive";
+    assert.ok(warnings.includes(want), warnings.join("\n"));
+    assert.equal(prints.filter((p) => p === want).length, 1);
+  } finally { t.done(); }
+});
+
+test("triage: a brief without it, or of another kind, selects as before", () => {
+  const plain = fixBrief().replace(/triage:[\s\S]*?\n---/, "---");
+  for (const brief of [plain, plain.replace("\n---\nBody", "\ntriage: { kind: other }\n---\nBody")]) {
+    const t = triageWorld({ brief });
+    try {
+      const { plan, halt } = t.run();
+      assert.equal(halt, null);
+      assert.equal(plan.triage, null);
+      assert.equal(plan.workflow.name, "demo-flow");
+      assert.equal(plan.workflow.tier, "profile_default");
+    } finally { t.done(); }
+  }
+});
+
+// ---------------------------------------------------------------- scope limits and sensitive paths
+
+const SCOPE_LINE = "   scope: up to 5 files, 200 lines; security runs only if a change is larger, touches a sensitive path, adds a line with a secret word or cannot be measured";
+const scopePrints = (prints) => prints.filter((p) => p.startsWith("   scope:") || p.startsWith("🔧 Scope limits"));
+
+/** Makes the branch's starting diff one safe line, so lightweight-no-db wants to fire. */
+function shrinkDiff(proj, file = "tiny.txt") {
+  const g = (...a) => execFileSync("git", a, { cwd: proj, stdio: "ignore" });
+  g("update-ref", "refs/remotes/origin/main", "HEAD");
+  write(join(proj, file), "one line\n");
+  g("add", file); g("commit", "-qm", "tiny");
+}
+
+test("scope: the shipped quick-fix resolves its limits, on a real run and a dry one", () => {
+  const t = triageWorld();
+  try {
+    for (const args of ["", "--dry-run"]) {
+      const { plan, prints } = t.run(args);
+      assert.deepEqual(plan.scope, { max_files: 5, max_loc: 200, sensitive_paths: SCOPE_SENSITIVE_PATHS }, args);
+      assert.deepEqual(scopePrints(prints), [SCOPE_LINE], args);
+    }
+  } finally { t.done(); }
+});
+
+test("scope: security of the shipped quick-fix survives a small, safe starting diff", () => {
+  const t = triageWorld();
+  try {
+    execFileSync("git", ["add", "docs"], { cwd: t.w.proj });
+    execFileSync("git", ["commit", "-qm", "brief"], { cwd: t.w.proj });
+    shrinkDiff(t.w.proj);
+    const { plan, prints } = t.run();
+    assert.ok(plan.skip_rules.signals.loc_touched < 50, "the premise: lightweight-no-db would fire here");
+    assert.deepEqual(plan.workflow.resolved_phases.find((p) => p.name === "security")?.gate, { scope: true });
+    assert.deepEqual([plan.skip_rules.applied, plan.skip_rules.withheld], [[], []]);
+    assert.ok(!prints.some((p) => p.includes("lightweight-no-db")));
+    assert.match(plan.profile.phase_prompts_injection.development, /this run may skip the dedicated security phase\./);
+  } finally { t.done(); }
+});
+
+test("scope: a project override replaces one limit, null removes one, and both are announced", () => {
+  const cases = [
+    ["{ max_loc: 300 }", 5, 300, "5 files, 300 lines", "up to 5 files, 300 lines; security runs only if a change is larger, touches a sensitive path, adds a line with a secret word or cannot be measured"],
+    ["{ max_files: null }", null, 200, "no file limit, 200 lines", "no file limit, up to 200 lines; security runs only if a change is larger, touches a sensitive path, adds a line with a secret word or cannot be measured"],
+    ["{ max_loc: null }", 5, null, "5 files, no line limit", "up to 5 files, no line limit; security runs only if a change is larger, touches a sensitive path, adds a line with a secret word or cannot be measured"],
+    ["{ max_files: null, max_loc: null }", null, null, "no file limit, no line limit", "no file limit, no line limit; security runs only if a change touches a sensitive path, adds a line with a secret word or cannot be measured"],
+  ];
+  for (const [entry, files, loc, now, line] of cases) {
+    const t = triageWorld({ localYaml: `scope_limits:\n  quick-fix: ${entry}\n  some-other: { max_loc: 9 }\n` });
+    try {
+      const { plan, prints, warnings } = t.run("--dry-run");
+      assert.deepEqual([plan.scope.max_files, plan.scope.max_loc], [files, loc], entry);
+      assert.deepEqual(scopePrints(prints), [
+        `   scope: ${line}`,
+        `🔧 Scope limits overridden by .sdlc/sdlc.local.yaml: ${now} (was 5 files, 200 lines)`,
+      ]);
+      assert.ok(!warnings.some((x) => x.includes("scope_limits")), "an entry for another recipe is silent");
+    } finally { t.done(); }
+  }
+});
+
+test("scope: an invalid override warns and announces nothing", () => {
+  const t = triageWorld({ localYaml: "scope_limits:\n  quick-fix: { max_loc: \"big\" }\n" });
+  try {
+    const { plan, prints } = t.run();
+    assert.equal(plan.scope.max_loc, 200);
+    assert.ok(prints.includes("WARN: scope_limits.quick-fix.max_loc must be an integer >= 1 or null — ignored, using the recipe's own limit"));
+    assert.deepEqual(scopePrints(prints), [SCOPE_LINE]);
+  } finally { t.done(); }
+});
+
+test("scope: a recipe without a scope gate has none, and an override for it is reported", () => {
+  const w = world({ localYaml: "scope_limits:\n  demo-flow: { max_loc: 300 }\n" });
+  try {
+    const { plan, halt, prints } = resolvePlan({ cwd: w.proj, args: "", env: w.env });
+    assert.equal(halt, null);
+    assert.equal(plan.scope, null);
+    assert.ok(prints.includes("WARN: scope_limits.demo-flow: this recipe has no scope check — ignored"), prints.join("\n"));
+    assert.deepEqual(scopePrints(prints), []);
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test("scope: a gate without a scope block has no limits; skipping the gated phase leaves no scope", () => {
+  const recipe = "name: demo-flow\nphases:\n  - development\n  - { name: security, gate: { scope: true } }\n";
+  const run = (localYaml) => {
+    const w = world({ recipe, localYaml });
+    try { return resolvePlan({ cwd: w.proj, args: "", env: w.env }); } finally { rmSync(w.dir, { recursive: true, force: true }); }
+  };
+  assert.deepEqual(run(null).plan.scope, { max_files: null, max_loc: null, sensitive_paths: SCOPE_SENSITIVE_PATHS });
+  const skipped = run("skip_phases: [security]\nscope_limits:\n  demo-flow: { max_loc: 300 }\n");
+  assert.equal(skipped.plan.scope, null);
+  assert.deepEqual(scopePrints(skipped.prints), []);
+  assert.ok(!skipped.prints.some((p) => p.includes("no scope check")), "the recipe does have one");
+  assert.match(skipped.plan.profile.phase_prompts_injection.development, /SECURITY-LITE MODE/);
+});
+
+test("scope: sensitive paths join core, foundation and project in order, and a bad pattern never halts", () => {
+  const t = triageWorld({ localYaml: 'sensitive_paths: ["([", "legacy/pay", "auth", "vault"]\n' });
+  try {
+    appendFileSync(join(t.w.plug, "manifest.yaml"), 'sensitive_paths: ["vault", "*bad"]\n');
+    const { plan, halt, prints } = t.run();
+    assert.equal(halt, null);
+    assert.deepEqual(plan.scope.sensitive_paths, [...SCOPE_SENSITIVE_PATHS, "vault", "legacy/pay"]);
+    assert.ok(prints.includes("WARN: sensitive_paths[0] is not a valid pattern — ignored"));
+    assert.ok(prints.includes("WARN: demo/manifest.yaml sensitive_paths[1] is not a valid pattern — ignored"), prints.join("\n"));
+  } finally { t.done(); }
+});
+
+test("scope: the shipped android foundation adds its manifest, network and shrinker files", () => {
+  const w = shippedWorld({ android: true });
+  try {
+    const { plan, halt } = resolvePlan({ cwd: w.proj, args: "fix the tray --workflow=quick-fix --dry-run", env: w.env });
+    assert.equal(halt, null);
+    assert.deepEqual(plan.scope.sensitive_paths,
+      [...SCOPE_SENSITIVE_PATHS, "AndroidManifest\\.xml$", "network_security_config", "proguard", "consumer-rules", "\\.keystore$"]);
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test("scope: --resume of a started run prints neither line, but still computes the scope", () => {
+  const t = triageWorld({ localYaml: "scope_limits:\n  quick-fix: { max_loc: 300 }\n" });
+  try {
+    const before = t.saved(null)();
+    assert.equal(scopePrints(before.prints).length, 2, "nothing is saved yet, so these limits are the run's");
+    const { plan, prints } = t.saved({ workflow: "quick-fix" })();
+    assert.equal(plan.workflow.name, "quick-fix");
+    assert.equal(plan.scope.max_loc, 300);
+    assert.deepEqual(scopePrints(prints), []);
+  } finally { t.done(); }
+});
+
+const SAVED_SCOPE = { max_files: 3, max_loc: 90, sensitive_paths: ["auth"] };
+
+test("scope: --resume without triage restores the recipe and the scope of a run that saved one", () => {
+  const t = triageWorld();
+  try {
+    const { plan, halt, prints } = t.saved({ workflow: "quick-fix", scope: SAVED_SCOPE }, "Plain description.\n")();
+    assert.equal(halt, null);
+    assert.deepEqual([plan.workflow.name, plan.workflow.tier], ["quick-fix", "resume"]);
+    assert.deepEqual(plan.scope, SAVED_SCOPE);
+    assert.deepEqual(scopePrints(prints), []);
+  } finally { t.done(); }
+});
+
+test("scope: an explicit --workflow on --resume picks the recipe but keeps the saved scope", () => {
+  for (const text of ["Plain description.\n", fixBrief()]) {
+    const t = triageWorld();
+    try {
+      const { plan, halt } = t.saved({ workflow: "quick-fix", scope: SAVED_SCOPE }, text)("--workflow=demo-flow");
+      assert.equal(halt, null);
+      assert.deepEqual([plan.workflow.name, plan.workflow.tier], ["demo-flow", "--workflow"]);
+      assert.deepEqual(plan.scope, SAVED_SCOPE, "the push checks read plan.scope");
+    } finally { t.done(); }
+  }
+});
+
+test("scope: --resume of a run that saved none selects as before and gets none", () => {
+  const t = triageWorld();
+  try {
+    for (const scope of [undefined, null]) {
+      const { plan } = t.saved({ workflow: "quick-fix", scope }, "Plain description.\n")();
+      assert.deepEqual([plan.workflow.name, plan.workflow.tier, plan.scope], ["demo-flow", "profile_default", null]);
+    }
+  } finally { t.done(); }
+});
+
+test("both push checks follow the scope a resumed run saved", () => {
+  const text = orchestratorText();
+  assert.match(between(text, "#### 0-context.", "#### 0-boundaries."), /\n\| `scope` \|[^\n]*on `--resume`[^\n]*saved in `_run\.json`[^\n]*whatever recipe/);
+  assert.match(between(text, "**3-gate-push.", "**3-loop. Loop phase"), /`CONTEXT\.scope` is not null[^]*resume[^]*even when `--workflow` picked another recipe/);
+});
+
+test("a resumed run judges a scope skip again before documentation", () => {
+  const resume = between(orchestratorText(), "**Resume mode.**", "5. **MUST PRINT VERBATIM:**");
+  const at = resume.indexOf('scope "docs/plans/{task_slug}" --resume --json');
+  assert.ok(at > resume.indexOf("\n3b. ") && at < resume.indexOf("\n4. "), "before the checkpoints are read");
+  assert.match(resume.slice(resume.indexOf("\n3c. "), resume.indexOf("\n4. ")), /`CONTEXT\.scope` is not null[^]*fails[^]*HALT/);
+});
+
+test("a skip-rule or scope-gate injection is appended to the framework's text, never replaces it", () => {
+  const check = (plan, own) => {
+    const text = plan.profile.phase_prompts_injection.development;
+    assert.ok(text.startsWith("ALPHA RULES\n\nBETA RULES\n\nSECURITY-LITE MODE: "), text);
+    assert.match(text, own);
+  };
+  const t = triageWorld({ frameworks: true });
+  const w = world({ frameworks: true, recipe: "name: demo-flow\nphases:\n  - development\n  - security\n" });
+  try {
+    check(t.run().plan, /this run may skip the dedicated security phase/);
+    shrinkDiff(w.proj);
+    const { plan } = resolvePlan({ cwd: w.proj, args: "", env: w.env });
+    assert.deepEqual(plan.skip_rules.applied.map((a) => a.rule), ["lightweight-no-db"]);
+    check(plan, /this run skipped the dedicated security phase/);
+  } finally { t.done(); rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+// ---- the orchestrator and agent prose that uses spec_file, `plan: false` and the scope gate ------
+
+const SDLC_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "plugins", "sdlc");
+const orchestratorText = () => readFileSync(join(SDLC_DIR, "skills", "pipeline-orchestrator", "SKILL.md"), "utf8");
+const agentText = (name) => readFileSync(join(SDLC_DIR, "agents", `${name}.md`), "utf8");
+const between = (text, from, to) => {
+  const start = text.indexOf(from);
+  assert.ok(start >= 0, `missing: ${from}`);
+  const end = text.indexOf(to, start + from.length);
+  assert.ok(end > start, `missing after '${from}': ${to}`);
+  return text.slice(start, end);
+};
+
+test("base prompts after business_analysis read the plan's spec_file", () => {
+  const base = between(orchestratorText(), "## Base prompts per phase", "## Hard rules for the orchestrator");
+  const later = base.slice(base.indexOf("### development_plan"));
+  assert.ok(!later.includes("docs/plans/{task_slug}/01-business-analysis.md"));
+  const sections = Object.fromEntries(later.split(/^### /m).slice(1).map((s) => [s.slice(0, s.indexOf("\n")).trim(), s]));
+  for (const name of ["development_plan", "development_direct", "review", "test", "qa"]) {
+    assert.ok(sections[name]?.includes("docs/plans/{task_slug}/{spec_file}"), `${name} names {spec_file}`);
+  }
+  const trailer = between(orchestratorText(), "=== PER-CALL CONTEXT ===\n\ntask_slug", "handoff_write_workaround");
+  assert.match(trailer, /^spec_file: \{CONTEXT\.spec_file\}$/m);
+  assert.match(trailer, /^sensitive_files: /m);
+});
+
+test("the key map carries scope, triage and spec_file", () => {
+  const map = between(orchestratorText(), "#### 0-context.", "#### 0-boundaries.");
+  for (const field of ["scope", "triage", "workflow.spec_file"]) assert.ok(map.includes(`\n| \`${field}\` | `), field);
+});
+
+test("plan: false runs one development pass, and two passes stay the default", () => {
+  const text = orchestratorText();
+  const special = between(text, "**3b-special.", "**3b-0.");
+  const direct = between(special, "**One pass", "**Pass 1 — Planning:**");
+  for (const re of [/`plan: false`/, /`development_direct`/, /`\.skills`/, /no approval gate/, /no `-plan` checkpoint/, /headless run does not stop/]) assert.match(direct, re);
+  assert.match(direct, /`plan` absent or `true`/);
+  const prompt = between(text, "### development_direct", "### review");
+  for (const re of [/\*\*Expected\*\*/, /\*\*Must not change\*\*/, /failing test first/, /one commit per fix/, /blocker/]) assert.match(prompt, re);
+  assert.ok(!/Deviations from plan/.test(prompt));
+  assert.match(between(text, "**3e-heal.", "**3d-3."), /CONTEXT\.pre_phase_head/, "a pass that commits still has a touched set");
+});
+
+test("the run start saves the scope and takes one baseline before any phase", () => {
+  const text = orchestratorText();
+  const init = between(text, "**3-checkpoint-init.**", "**3-shapes.");
+  assert.ok(init.includes('scope "docs/plans/{task_slug}" --start'));
+  assert.match(init, /`CONTEXT\.scope` is not null/);
+  assert.match(init, /never stops the run/);
+  assert.match(init, /resumed run does neither/);
+  const fresh = between(text, "**start fresh** → **first**", "**abort** → stop");
+  assert.ok(fresh.includes("! -name '_scope.json' -delete"), "start fresh keeps the first baseline: the tree still holds the old attempt's code");
+  assert.ok(!fresh.includes("rm -f docs/plans/{task_slug}/.checkpoint/*.json"));
+});
+
+test("the scope gate skips security only on an explicit run_security: false", () => {
+  const gate = between(orchestratorText(), "**3-gate.", "**3-loop.");
+  assert.match(gate, /`gate\.after` is a non-empty list/);
+  assert.match(gate, /Any other shape[^]{0,80}dispatch/);
+  assert.match(gate, /gate without `after` never means "no findings"/);
+
+  const scope = between(gate, "**3-gate-scope.", "**Under `plan.policy.security.mode: loop`**");
+  assert.ok(scope.includes('scope "docs/plans/{task_slug}" --json'));
+  assert.ok(scope.includes('scope "docs/plans/{task_slug}" --answer continue|stop'));
+  assert.match(scope, /\*\*Default: dispatch the phase\.\*\*/);
+  assert.match(scope, /only when[^]*exits 0[^]*parses as JSON[^]*`run_security` is exactly `false`/);
+  for (const failure of [/non-zero exit/, /missing or unparseable output/, /no `run_security` field/]) assert.match(scope, failure);
+  assert.ok(scope.includes("⏭️ Phase {N}/{total}: {phase} → skipped (scope check — {files} files, {loc} lines, no sensitive path)"));
+  assert.match(scope, /`aborted_at_phase`/);
+  assert.match(scope, /same\s+directory/);
+  const loop = gate.slice(gate.indexOf("**Under `plan.policy.security.mode: loop`**"));
+  assert.match(loop, /scope check skipped `security`[^]*nothing is judged/);
+  assert.match(loop, /does not repeat the scope check/);
+});
+
+test("agents read the spec their dispatch names", () => {
+  for (const name of ["developer", "reviewer", "tester", "qa-engineer"]) {
+    const step1 = between(agentText(name), "\n1. **Read the spec**", "\n2. ");
+    assert.match(step1, /your\s+dispatch\s+names\s+\(`spec_file`;\s+`01-business-analysis\.md`\s+when\s+it\s+names\s+none\)/, name);
+  }
+  const writer = agentText("document-writer");
+  assert.match(writer, /Read only the files that exist/);
+  assert.match(writer, /no security report[^]{0,220}did not run/i, "a skipped review is never reported as a clean one");
+});
+
+test("the scope command alone decides the skip: no self-reported secret check is left", () => {
+  const text = orchestratorText();
+  assert.doesNotMatch(text, /SECRET-LEAK|3b-secret|saved secret check/);
+  const scope = between(text, "**3-gate-scope.", "**Under `plan.policy.security.mode: loop`**");
+  assert.match(scope, /`run_security` is exactly `false`\. Nothing else is consulted/);
+  assert.match(between(scope, "1. **`run_security: false`**", "2. **`action: \"ask\"`**"), /do NOT dispatch/);
+});
+
+test("security receives the places and commits of secret words, capped, never a value", () => {
+  const text = orchestratorText();
+  const scope = between(text, "**3-gate-scope.", "**Under `plan.policy.security.mode: loop`**");
+  assert.doesNotMatch(text, /secret_commits|git log --full-history/);
+  assert.match(scope, /never\s+quote a matched value/i);
+  assert.match(scope, /`sensitive_files`\s+can be empty/);
+  assert.match(scope, /at most the first 20 entries/);
+  const trailer = between(text, "=== PER-CALL CONTEXT ===\n\ntask_slug", "handoff_write_workaround");
+  for (const key of ["sensitive_files", "secret_matches", "secret_off_disk", "secret_history"]) {
+    assert.match(trailer, new RegExp(`^${key}: .*total`, "m"));
+  }
+  assert.match(trailer, /^scope_record: docs\/plans\/\{task_slug\}\/\.checkpoint\/_scope\.json/m);
+});
+
+test("security reports every secret left in an undone commit, and nobody rewrites history", () => {
+  const text = orchestratorText();
+  const prompt = between(text, "### security\n", "### remediation");
+  assert.match(prompt, /EVERY secret_history\s+entry/);
+  assert.match(prompt, /one High finding/);
+  assert.match(prompt, /do not search the file/i);
+  assert.match(prompt, /path, line and commit/);
+  assert.match(prompt, /rotated/);
+  assert.match(prompt, /user's\s+decision/);
+  assert.match(prompt, /secret_off_disk[^]*cannot clear it[^]*one High finding/);
+  assert.match(prompt, /never\s+write\s+the\s+value/i);
+  assert.match(prompt, /scope_record/);
+  const fix = between(text, "### remediation\n", "### documentation");
+  assert.match(fix, /git show \{commit\}/);
+  assert.match(fix, /never rewrite history/i);
+  assert.match(fix, /never\s+write\s+the\s+value/i);
+});
+
+test("the developer classifies each history entry once, and later security rounds do not raise it again", () => {
+  const text = orchestratorText();
+  const fix = between(text, "### remediation\n", "### documentation");
+  assert.ok(fix.includes('tools/run/cli.mjs" scope "docs/plans/{task_slug}" --history'));
+  assert.ok(fix.includes("SECRET-HISTORY {path:line} {commit}: harmless"));
+  assert.ok(fix.includes("SECRET-HISTORY {path:line} {commit}: real"));
+  assert.match(fix, /keep the SECRET-HISTORY lines/i);
+  const security = between(text, "### security\n", "### remediation");
+  assert.match(security, /SECRET-HISTORY[^]*do not raise or count it[^]*Classified secret history/);
+});
+
+test("prompts mention the scope record only when the recipe has a scope", () => {
+  const text = orchestratorText();
+  const prompts = text.slice(text.indexOf("### security\n"), text.indexOf("### documentation"));
+  const scoped = prompts.split("\n\n").filter((block) => block.startsWith("{IF CONTEXT.scope is not null:}\n"));
+  assert.equal(scoped.length, 2);
+  const rest = scoped.reduce((all, block) => all.replace(block, ""), prompts);
+  assert.doesNotMatch(rest, /--history|SECRET-HISTORY|secret_|sensitive_files|scope_record|git show/);
+  for (const name of ["developer", "security-analyst", "document-writer", "qa-engineer", "reviewer", "tester"]) {
+    assert.doesNotMatch(agentText(name), /--history|SECRET-HISTORY|secret_history|secret_matches|scope_record|_scope\.json/);
+  }
+});
+
+test("push anyway is offered only for a question the push check asked", () => {
+  const push = between(orchestratorText(), "**3-gate-push.", "**3-loop. Loop phase");
+  assert.match(push, /exits 0[^]*`push` is `"ask"`[^]*AskUserQuestion/);
+  assert.match(push, /the command failed[^]*Never offer to push/);
+  assert.match(push, /`--answer` fails[^]*for this run only[^]*resume asks again/);
+  assert.match(push, /`problems_total`[^]*`record`/);
+});
+
+test("nothing is pushed until the push check is clear", () => {
+  const text = orchestratorText();
+  assert.match(between(text, "- **Plain phase**", "- **Gated phase**"), /`documentation`[^]*3-gate-push/);
+  const push = between(text, "**3-gate-push.", "**3-loop. Loop phase");
+  assert.match(push, /`CONTEXT\.scope` is not null/);
+  assert.ok(push.includes('scope "docs/plans/{task_slug}" --push --json'));
+  assert.ok(push.includes('scope "docs/plans/{task_slug}" --push --answer push|stop'));
+  assert.match(push, /only when[^]*exits 0[^]*`push` is exactly `"clear"`/);
+  assert.match(push, /every commit up to now/);
+  assert.match(push, /`problems` entry[^]*could not be read/);
+  assert.match(push, /record as `push` in `\.checkpoint\/_scope\.json`/);
+  assert.ok(push.indexOf("**Stop here**") > 0 && push.indexOf("**Stop here**") < push.indexOf("**Push anyway**"));
+  assert.match(push, /rotated/);
+  assert.match(push, /Headless[^]*never ask/);
+  assert.match(push, /`aborted_at_phase`/);
+  assert.match(push, /no checkpoint/);
+  assert.match(push, /never\s+a value/i);
+});
+
+test("development_direct commits its own edits in every dispatch, by path", () => {
+  const prompt = between(orchestratorText(), "### development_direct", "### review");
+  assert.match(prompt, /every dispatch[^]*first pass, loop round[^]*heal attempt/);
+  assert.match(prompt, /by specific path/);
+  assert.match(prompt, /detailed_output_path/);
+});
+
+test("a gate on a scope-skipped phase says so", () => {
+  const gate = between(orchestratorText(), "3. **Gate closed**", "4. **Gate open**");
+  assert.ok(gate.includes("⏭️ Phase {N}/{total}: {phase} → skipped ({after_phase} was skipped by the scope check)"));
+  assert.match(agentText("document-writer"), /`\.checkpoint\/security\.json`[^]*`skipped`[^]*even if[^]*04-security\.md/);
+});
+
+const writerSteps = () => between(agentText("document-writer"), "## Steps", "## Docs repo mode");
+const documentationPrompt = () => between(orchestratorText(), "### documentation\n", "**After the documentation phase returns");
+const pushCheckBlock = () => documentationPrompt().split("\n\n").find((block) => block.startsWith("{IF CONTEXT.scope is not null:}\n"));
+const runCli = (rest) => `node "\${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" ${rest}`;
+
+test("the writer finds the pull request without a selector and stops on any other lookup failure", () => {
+  const steps = writerSteps();
+  assert.match(steps, /gh pr view --json state,url,body\S* > "docs\/plans\/\{task_slug\}\/05-pr\.json"/);
+  assert.match(steps, /"no pull requests found"[^]*means there is no PR[^]*any other failure[^]*stop/i);
+  assert.ok(steps.indexOf("gh pr view --json state,url,body") < steps.indexOf("push-branch"));
+  assert.doesNotMatch(steps, /gh pr (view|edit|comment) <branch>/);
+});
+
+test("git and text mechanics are commands: the writer only passes files and reads the answer", () => {
+  const steps = writerSteps();
+  const calls = ["leftovers \"docs/plans/{task_slug}\" --start", "leftovers \"docs/plans/{task_slug}\" --commit --json", "push-branch \"docs/plans/{task_slug}\" --json", "pr-body \"docs/plans/{task_slug}\" --json"];
+  const at = calls.map((c) => { assert.ok(steps.includes(runCli(c)), c); return steps.indexOf(c); });
+  assert.deepEqual([...at].sort((x, y) => x - y), at);
+  assert.ok(at[0] < steps.indexOf("\n1. **"), "the first call precedes every edit");
+  assert.doesNotMatch(steps, /git (add|commit|push|status|-c|--literal)|\bawk\b/);
+  for (const file of ["05-paths.txt", "05-message.txt", "05-section.md"]) assert.ok(steps.includes(file), file);
+  assert.match(steps, /names as created, changed, renamed or deleted/);
+  assert.match(steps, /not in docs repo mode/i);
+  assert.match(steps, /copy[^]*`lines`[^]*whatever happens later/i);
+});
+
+test("an open pull request is updated outside docs repo mode, never opened twice", () => {
+  const steps = writerSteps();
+  const open = between(steps, "**`state` is `OPEN`**", "**Otherwise");
+  assert.match(open, /gh pr edit <url> --body-file/);
+  assert.match(open, /gh pr comment <url> --body-file/);
+  assert.match(open, /Unless a comment headed `## Run <slug>` already exists/);
+  assert.match(open, /fails[^]*`FAILURE_REASON: PR text not updated: <reason>`[^]*go on/);
+  assert.match(steps, /exits non-zero, edit, comment on or create nothing[^]*`PUSH_REJECTED: <error>`/);
+  assert.match(steps.slice(steps.indexOf("**Otherwise")), /gh pr create/);
+  assert.match(documentationPrompt(), /update[^]{0,60}open/i);
+  assert.match(documentationPrompt(), /05-pr\.md\nWhen a PR is already open[^]*never replace it\s+with the summary alone/);
+});
+
+test("the documentation phase repeats the push check after its last commit, only with a scope", () => {
+  const block = pushCheckBlock();
+  assert.ok(block, "a scoped block exists");
+  assert.ok(block.includes(runCli('scope "docs/plans/{task_slug}" --push --json')));
+  assert.match(block, /docs repo mode too/);
+  assert.match(block, /after your last commit and immediately before any push/i);
+  assert.match(block, /only when it exits 0 and `push` is exactly `"clear"`/);
+  assert.match(block, /push nothing[^]*edit no PR/);
+  assert.match(block, /^PUSH_BLOCKED: /m);
+  assert.match(block, /^PUSH_BLOCKED_AT: \{path:line\} \{commit\}/m);
+  assert.match(block, /never write the value/i);
+  assert.match(block, /still return[^]*`lines`/i, "a blocked return keeps the file lists");
+  const unscoped = /PUSH_BLOCKED|--push\b|_scope\.json|push check/i;
+  assert.doesNotMatch(documentationPrompt().replace(block, ""), unscoped);
+  assert.doesNotMatch(agentText("document-writer"), unscoped);
+  assert.doesNotMatch(documentationPrompt(), /git diff/);
+  assert.match(agentText("document-writer"), /^tools: \[.*\bBash\b/m);
+});
+
+test("a push blocked inside the documentation phase is asked once, then ends the run", () => {
+  const push = between(orchestratorText(), "**3-gate-push.", "**3-loop. Loop phase");
+  const blocked = push.slice(push.indexOf("returned `PUSH_BLOCKED:"));
+  assert.ok(blocked.length < push.length, "the gate handles PUSH_BLOCKED");
+  assert.match(blocked, /no checkpoint/);
+  assert.match(blocked, /Interactive[^]*first[^]*run this step again/);
+  assert.match(blocked, /Headless, or a second `PUSH_BLOCKED`[^]*Stop here/);
+  assert.match(blocked, /never dispatch `documentation` a third time/i);
+  assert.match(push, /`--answer` fails[^]*do not dispatch/, "an unsaved approval cannot clear the phase's own check");
+});
+
+test("the orchestrator reports a rejected push outside docs repo mode", () => {
+  const after = between(orchestratorText(), "**After the documentation phase returns, in every mode**", "**After the documentation phase returns, in docs repo mode**");
+  for (const line of ["PUSH_REJECTED", "COMMITTED", "LEFT_UNCOMMITTED", "MIXED_FILES", "LEFTOVERS_WARNING"]) assert.ok(after.includes(`\`${line}`), line);
+  assert.match(after, /also after a `PUSH_BLOCKED` return/);
+  assert.match(after, /final summary/);
+});
+
+test("a push a hook blocks is returned as rejected, never worked around", () => {
+  const steps = writerSteps();
+  const push = steps.slice(steps.indexOf("push-branch \"docs/plans"), steps.indexOf("**`state` is `OPEN`**"));
+  assert.match(push, /hook blocks this command[^]*`a hook blocked push-branch`[^]*Never work around/);
+});
+
+test("a project gh cannot serve still gets its commit and push, and the description for a manual pull request", () => {
+  const steps = writerSteps();
+  const lookup = between(steps, "gh pr view --json state,url,body", "2. Write two files");
+  const flat = lookup.replace(/\s+/g, " ");
+  assert.match(flat, /Go on as if there is no PR also when `gh` is not installed[^]*logged out \(exit code 4[^]*`gh auth login`/);
+  assert.match(flat, /no git remote points to a known GitHub host: in step 3 neither `gh` nor the GitHub MCP/);
+  assert.match(lookup, /any other failure[^]*stop here/i);
+  assert.ok(lookup.indexOf("not installed") < lookup.search(/any other failure/i));
+  const create = steps.slice(steps.indexOf("**Otherwise**"));
+  assert.match(create, /neither is available: return the "PR creation failed" form[^]*the branch is pushed/);
+  assert.match(create, /refuses because an open PR for the branch exists, do not retry[^]*`PR_URL`[^]*the "PR creation failed" form/);
+  assert.ok(steps.indexOf("push-branch") < steps.indexOf("**Otherwise**"), "the push, and the check before it, come first either way");
+  assert.match(agentText("document-writer"), /^tools: \[.*mcp__github__create_pull_request/m);
+});
+
+test("docs repo mode copies only git's own push reasons", () => {
+  const docs = between(agentText("document-writer"), "## Docs repo mode", "## PR description template");
+  for (const reason of ["non-fast-forward", "fetch first", "hook declined", "pre-receive hook declined"]) assert.ok(docs.includes(`\`(${reason})\``), reason);
+  assert.match(docs, /only when it is exactly[^]*otherwise leave it out/);
+});
+
+test("the writer lists the files it edits itself, and the lookup tells a fork's pull request", () => {
+  const steps = writerSteps();
+  const first = steps.slice(0, steps.indexOf("\n1. **"));
+  assert.match(first, /each file you create or edit[^]*`docs\/plans\/\{task_slug\}\/05-own\.txt`/);
+  assert.match(first, /keep the lines it already has/);
+  assert.match(steps, /files in `05-paths\.txt` and `05-own\.txt`/);
+  assert.match(steps, /gh pr view --json state,url,body,headRefName,baseRefName,isCrossRepository/);
 });

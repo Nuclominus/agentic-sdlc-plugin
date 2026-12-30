@@ -26,6 +26,11 @@ import { join } from "node:path";
 const CONFIG_EXT = /\.(env|env\..+|ya?ml|json|toml|ini)$/i;
 const MIGRATION_PATH = /(database\/migrations|\/migrations\/)/;
 const SENSITIVE_PATH = /(auth|password|crypt|secret|token|jwt|session)/i;
+/** Core patterns for a scope-gated phase, matched case-insensitively against the repo-relative path. */
+export const SCOPE_SENSITIVE_PATHS = [
+  "auth", "password", "crypt", "secret", "token", "jwt", "session",
+  "billing", "payment", "purchase", "subscription", "permission", "consent", "migration",
+];
 const TYPO_ARGS = /^(typo|fix typo|rename .* to|format)/i;
 
 // The pipeline's own files are not the change: an untracked `.sdlc/sdlc.local.yaml` left by
@@ -176,11 +181,16 @@ export function computeDiffSignals(cwd = process.cwd(), { baseRef = null } = {})
   };
 }
 
+/** The secret-scan words, for the instructions below and for the scope check's own scan. */
+export const SECRET_WORDS = "aws[_-]?access|api[_-]?key|secret|password|bearer|token";
+
 export const SECURITY_LITE_INJECTION = `SECURITY-LITE MODE: this run skipped the dedicated security phase. Before
 returning your compact summary, run:
-  rg -n -i 'aws[_-]?access|api[_-]?key|secret|password|bearer|token' -- <changed files>
+  grep -HnoiE '${SECRET_WORDS}' -- <changed files>
 Report any matches in your compact summary under a \`SECRET-LEAK CHECK:\` line
-(value: "clean" or "found: <count> — see N-development.md").`;
+(value: "clean" or "found: <count> — see N-development.md"). Never write a matched value anywhere: file and line only.`;
+
+export const SCOPE_GATED_INJECTION = SECURITY_LITE_INJECTION.replace("this run skipped the", "this run may skip the");
 
 /**
  * Apply the four rules, in order, to the phases that are still present.
@@ -192,25 +202,28 @@ Report any matches in your compact summary under a \`SECRET-LEAK CHECK:\` line
  * A rule gated on LOC_TOUCHED does not fire while the size is unknown; if every OTHER condition
  * held, it lands in `withheld` instead, so the user hears which phase was kept and why. A
  * measured part already over the limit settles the rule without withholding anything.
+ *
+ * `scopeGated` phases are never candidates: their gate decides later, on the real diff.
  */
-export function applySkipRules(signals, { args = "", phases = [], forceBa = false, disabled = false } = {}) {
+export function applySkipRules(signals, { args = "", phases = [], forceBa = false, disabled = false, scopeGated = [] } = {}) {
   const remaining = new Set(phases);
   const applied = [];
   const withheld = [];
-  const injections = {};
+  const injections = scopeGated.length ? { development: SCOPE_GATED_INJECTION } : {};
+  const candidate = (phase) => remaining.has(phase) && !scopeGated.includes(phase);
 
   if (disabled || signals.degraded) {
     return { applied, withheld, phases: [...remaining], injections, suppressed: disabled ? "--no-skip-rules" : "degraded signals" };
   }
 
   const drop = (rule, phase, reason) => {
-    if (!remaining.has(phase)) return false;
+    if (!candidate(phase)) return false;
     remaining.delete(phase);
     applied.push({ rule, phase_skipped: phase, reason });
     return true;
   };
   const withhold = (rule, phase) => {
-    if (remaining.has(phase)) withheld.push({ rule, phase_kept: phase, reason: signals.size_unknown });
+    if (candidate(phase)) withheld.push({ rule, phase_kept: phase, reason: signals.size_unknown });
   };
   /** true / false, or null when an unknown size leaves it open. */
   const smallerThan = (n) => {

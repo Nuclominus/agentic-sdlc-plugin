@@ -12,7 +12,86 @@
 #
 # Exit 2 → blocks, stderr surfaces to the agent. Exit 0 → proceed. Fails open: any condition
 # it cannot evaluate is not a violation.
+#
+# `--push <commit>`, called by run/cli.mjs push-branch, fails closed instead: only exit 0 with `clean` on
+# stdout is a pass; exit 2 lists the matching paths, NUL-terminated. stdin holds the full ids of the commits
+# the push target already has, one per line; everything else the commit reaches is scanned.
 set -uo pipefail
+
+aws_key='AKIA[0-9A-Z]{16}'
+private_key='-----BEGIN ((RSA|EC|OPENSSH|DSA) )?PRIVATE KEY-----'
+assigned_secret='(api[_-]?key|secret|token|password)["'"'"']?\s*[:=]\s*["'"'"'][A-Za-z0-9+/_=-]{20,}["'"'"']'
+
+# stdin → the number of matching lines; no match is no failure, so pipefail reports the stage that failed.
+count_matches() { tr -d '\0' | { grep -a -c "$@"; [ $? -le 1 ]; }; }
+
+find_hits() {  # $1 = file of object names; adds those that match to $hits, splitting only a list that matches
+  local list oid found count
+  found=$(git --no-replace-objects cat-file --batch --buffer <"$1" |
+    count_matches -Ei -e "$aws_key" -e "$private_key" -e "$assigned_secret") || return 3
+  case "$found" in 0) return 0 ;; [1-9]*) ;; *) return 3 ;; esac
+  count=$(wc -l <"$1") || return 3
+  if [ "$count" -gt 1 ]; then
+    split -a 5 -l $(((count + 7) / 8)) "$1" "$1." || return 3
+    for list in "$1".*; do find_hits "$list" || return 3; done
+    return 0
+  fi
+  IFS= read -r oid <"$1" || return 3
+  found=$(git --no-replace-objects cat-file blob "$oid" | count_matches -E -e "$aws_key" -e "$private_key") || return 3
+  [ "$found" != 0 ] ||
+    found=$(git --no-replace-objects cat-file blob "$oid" | count_matches -Ei -e "$assigned_secret") || return 3
+  case "$found" in 0) ;; [1-9]*) hits="$hits$oid " ;; *) return 3 ;; esac
+}
+
+scan_push() {  # $1 = commit, $2 = empty work directory, stdin = known commits
+  local tmp=$2 commit known oid path record parents list found hits=" "
+  local -a part
+  unset GREP_OPTIONS
+  export LC_ALL=C
+  commit=$(git rev-parse --verify -q "$1^{commit}") || return 3
+  printf '%s\n' "$commit" >"$tmp/range" || return 3
+  while IFS= read -r known || [ -n "$known" ]; do
+    [ -n "$known" ] || continue
+    case "$known" in *[!0-9a-f]*) return 3 ;; esac
+    [ "${#known}" -eq "${#commit}" ] || return 3
+    printf '^%s\n' "$known" || return 3
+  done >>"$tmp/range" || return 3
+  git --no-replace-objects rev-list --stdin <"$tmp/range" >"$tmp/commits" || return 3
+  git --no-replace-objects diff-tree --stdin --root -r -c --no-renames --no-commit-id --raw --no-abbrev -z \
+    <"$tmp/commits" >"$tmp/raw" || return 3
+  # Raw records: a `:` per parent, a mode and an object per version, a status; then the path.
+  while IFS= read -r -d '' record; do
+    IFS= read -r -d '' path || return 3
+    parents=${record%%[!:]*}
+    [ -n "$parents" ] || return 3
+    read -r -a part <<<"${record#"$parents"}" || return 3
+    [ "${#part[@]}" -eq $((2 * ${#parents} + 3)) ] || return 3
+    case "${part[${#parents}]}" in 160000 | 000000) continue ;; esac
+    oid=${part[2 * ${#parents} + 1]}
+    printf '%s\0%s\0' "$oid" "$path" >&3 || return 3
+    printf '%s\n' "$oid" >&4 || return 3
+  done <"$tmp/raw" 3>"$tmp/files" 4>"$tmp/all" || return 3
+  [ -s "$tmp/all" ] || { printf 'clean'; return 0; }
+  sort -u "$tmp/all" >"$tmp/oids" || return 3
+  # `cat-file --batch` exits 0 for a missing object.
+  found=$(git --no-replace-objects cat-file --batch-check='%(objecttype)' <"$tmp/oids" | sort -u) || return 3
+  [ "$found" = blob ] || return 3
+  split -a 5 -l 1000 "$tmp/oids" "$tmp/part." || return 3
+  for list in "$tmp"/part.*; do find_hits "$list" || return 3; done
+  [ "$hits" != " " ] || { printf 'clean'; return 0; }
+  while IFS= read -r -d '' oid && IFS= read -r -d '' path; do
+    case "$hits" in *" $oid "*) printf '%s\0' "$path" ;; esac
+  done <"$tmp/files"
+  return 2
+}
+
+if [ "${1:-}" = "--push" ]; then
+  [ $# -eq 2 ] || exit 3
+  scan_dir=$(mktemp -d) || exit 3
+  trap 'rm -rf "$scan_dir"' EXIT
+  scan_push "$2" "$scan_dir"
+  exit $?
+fi
 
 payload=$(cat)
 command -v jq >/dev/null 2>&1 || exit 0
@@ -145,13 +224,13 @@ check_file() {  # $1 = path
   local content
   content=$(cat "$1" 2>/dev/null) || return 0
 
-  printf '%s' "$content" | grep -qE 'AKIA[0-9A-Z]{16}' && \
+  printf '%s' "$content" | grep -qE "$aws_key" && \
     { printf '  %s  ✗ AWS access key ID pattern\n' "$1" >>"$report"; bad=1; }
 
-  printf '%s' "$content" | grep -qE -- '-----BEGIN ((RSA|EC|OPENSSH|DSA) )?PRIVATE KEY-----' && \
+  printf '%s' "$content" | grep -qE -- "$private_key" && \
     { printf '  %s  ✗ private key block\n' "$1" >>"$report"; bad=1; }
 
-  printf '%s' "$content" | grep -qEi '(api[_-]?key|secret|token|password)["'"'"']?\s*[:=]\s*["'"'"'][A-Za-z0-9+/_=-]{20,}["'"'"']' && \
+  printf '%s' "$content" | grep -qEi "$assigned_secret" && \
     { printf '  %s  ✗ assigned key/secret/token/password literal (20+ chars)\n' "$1" >>"$report"; bad=1; }
 }
 

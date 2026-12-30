@@ -12,7 +12,7 @@ export const ANSWERS = {
   qa: ["fix", "update-ac", "accept", "abort"],
 };
 export const LOOPS_FILE = "_loops.json";
-const TREE_ID = /^[0-9a-f]{40,64}$/;
+export const TREE_ID = /^[0-9a-f]{40,64}$/;
 const SNAPSHOT_MAX_FILE_BYTES = 5 * 1024 * 1024;
 const QA_ESCALATION_ANSWERS = ["update-ac", "accept", "continue", "abort"];
 
@@ -158,7 +158,7 @@ export function decide({ kind, round, blocking, previous = null, values, headles
 }
 
 // A fresh run rewrites _run.json and a resume never does, so its identity scopes the rounds to one run.
-function runIdentity(checkpointDir) {
+export function runIdentity(checkpointDir) {
   let text;
   try { text = readFileSync(join(checkpointDir, "_run.json"), "utf8"); } catch { return null; }
   try {

@@ -28,6 +28,7 @@ discovered across **all** plugins (`**/workflows/*.yaml`), validated against
 | `default`       | sdlc (core)    | BA → Dev → QA → Security → Remediation? → Docs                    |
 | `bugfix`        | sdlc (core)    | Dev → QA → Security → Remediation? → Docs                         |
 | `hotfix`        | sdlc (core)    | Dev → QA → Security → Remediation? → Docs                         |
+| `quick-fix`     | sdlc (core)    | Dev (one pass) → Review(⇄Dev ×2) → QA → Security? → Remediation? → Docs |
 | `refactor`      | sdlc (core)    | Dev → QA → Security → Remediation? → Docs                         |
 | `docs-only`     | sdlc (core)    | Docs                                                              |
 | `analysis`      | sdlc (core)    | BA → Security (reports only — no code, no PR)                     |
@@ -36,6 +37,9 @@ discovered across **all** plugins (`**/workflows/*.yaml`), validated against
 | `android-feature` | android-foundation | BA → Dev → Review(⇄Dev ×3) → [Security ‖ Test] → Remediation? → QA → Docs |
 | `android-bugfix`  | android-foundation | Dev → Review(⇄Dev ×3) → [Security ‖ Test] → Remediation? → QA |
 | `android-debug`   | android-foundation | Debugger → Dev → Review(⇄Dev ×2) → Test                     |
+
+`Security?` in `quick-fix` runs only when the finished change calls for it; see
+[Small fixes](#small-fixes-triage-in-the-brief).
 
 `Remediation?` is **gated**: the security agent is read-only and only reports. The `remediation`
 phase dispatches the *development* agent to apply the fixes, and only when security reported a
@@ -55,6 +59,8 @@ otherwise on-demand `debugger` into a real pipeline phase (`debugging` → `debu
 | plain | `- development` or `- {name, when}` | run the phase |
 | loop  | `- {name: review, loop: {return_to: development, max_rounds: 3}}` | re-run `return_to` while the policy finds a blocking count, capped, then the policy's `on_cap` |
 | gate  | `- {name: remediation, gate: {after: [security], min_severity: high}}` | dispatch ONLY if a listed phase reported a finding at that severity; else skip at zero cost |
+| scope gate | `- {name: security, gate: {scope: true}}` | judge this run's real diff against the recipe's `scope: {max_files, max_loc}`; skip the phase only if the change is within it and touches nothing sensitive |
+| one pass | `- {name: development, plan: false}` | no separate plan and no plan approval |
 | parallel | `- {parallel: [security, test]}` | dispatch listed phases concurrently |
 
 `gate` is a one-way hand-off, not a loop: it never re-runs the phases in `after`. It exists because
@@ -63,16 +69,109 @@ a parallel member is a bare string and cannot carry control flow — `security` 
 
 ## Workflow selection precedence
 
-`--workflow=NAME` > `.sdlc/sdlc.local.yaml active_workflow` > **match-based auto-selection** > the PRIMARY profile's declared `workflow:` > `default`.
+`--workflow=NAME` > a recipe named in the request > the brief's **triage** > `.sdlc/sdlc.local.yaml active_workflow` > **match-based auto-selection** > the PRIMARY profile's declared `workflow:` > `default`.
 
 ```bash
 /sdlc:start "Add dark mode"                            # android profile → android-feature (auto)
 /sdlc:start --workflow=docs-only "Update README"       # explicit override
 ```
 
+A resumed run whose brief carries a triage keeps the recipe it started with, unless you name another one.
+
+## Small fixes: triage in the brief
+
+Add a `triage` block to the frontmatter of a brief, and the resolver picks the recipe from it. For now
+you write the block by hand; `/sdlc:brief` does not add it yet.
+
+```markdown
+---
+title: "Fix the tray thumbnail fading in from empty"
+slug: fix-tray-thumbnail
+narrative_language: en
+triage:
+  kind: fix              # fix | other (new or changed behaviour)
+  surface: one-area      # one-area | several
+  risk: none             # none | sensitive
+  proof: host            # host | device | manual
+  fixes:
+    - id: F-1
+      title: "Tray thumbnail fades in from empty"
+      cause: known       # known | unproven
+---
+
+## Fixes
+### F-1 — Tray thumbnail fades in from empty
+- **Now:** the thumbnail starts transparent every time the tray opens.
+- **Expected:** a cached thumbnail is visible at once.
+- **Cause:** known: `TrayItem.kt:42` starts the animation at 0; confirmed by a failing test.
+- **Must not change:** the fade for thumbnails that are still loading.
+```
+
+```bash
+/sdlc:start --dry-run --brief=docs/briefs/fix-tray-thumbnail.md   # shows the choice, runs nothing
+```
+
+- Say `known` only when you can name the line and how you confirmed it. A likely cause is `unproven`.
+- Say `sensitive` for sign-in, payments, stored data, cryptography, permissions or a published API.
+- With `kind: fix` every field is required. With `kind: other` nothing else is.
+- `proof` is checked but does not change the run yet.
+
+| Triage | Recipe |
+| ------ | ------ |
+| none, or `kind: other` | chosen as without triage |
+| more than 5 fixes | the run stops: split the brief |
+| `risk: sensitive` or `surface: several` | the profile's full recipe (Android: `android-feature`) |
+| one fix, cause `known` | `quick-fix` |
+| several fixes, or an `unproven` cause | the full recipe for now; `fix-batch` is reserved for this and is not available yet |
+
+`--workflow=NAME` overrides the table; `--no-auto-workflow` ignores the triage. If the policy requires
+a phase that `quick-fix` lacks (`goal` requires `test`), the full recipe runs instead; if that recipe
+lacks the phase too, the run halts.
+
+**When security is skipped.** After QA the run measures what it really changed since it started. It
+skips security only when the change is at most 5 files and 200 lines (tests included), touches no
+sensitive path, and adds no line with a word such as `password`, `secret`, `token` or `api_key`.
+If the change cannot be fully measured, for example because of a binary file or a changed submodule,
+security runs. If you resume a run whose documentation phase did not finish, the change is measured
+again. To change the limits, see
+[Configuration](CONFIGURATION.md#small-fix-limits-scope_limits-sensitive_paths).
+
+**When the run stops.**
+
+- **The change is over the limits.** The policy's `on_cap` decides. `ask` (the default) lets you
+  continue or stop, and a headless run stops. `abort` always stops. `continue` goes on. Going on
+  always runs security.
+- **Before the push,** a commit of the run added a line with a secret word that the security review did
+  not see, or a part of the history could not be read. Such a line may have been removed by a later
+  commit, committed after the check, or lay uncommitted in your tree before the run and was committed
+  by it. A push would publish it, so you are asked; a headless run stops and pushes nothing. A
+  harmless word can cause this too. If the key is real and was already pushed,
+  rotate it. Removing it from the branch history is up to you: agents never rewrite history.
+
+**What the check does not see.**
+
+- A key on a line without one of the secret words: the scan finds words, not values.
+- Commit messages, commits you had not pushed before the run, new files that git ignores, and the run's
+  own `docs/plans` and `.sdlc`.
+- Work that a later commit of the run reverted does not count for size or sensitive paths. Secret words
+  in it are still found.
+- If an attempt finished no phase and you start again without `--resume`, the code it left counts as
+  already there. Use `--resume` to keep the original starting point.
+
+## What the documentation phase commits and pushes
+
+In every recipe with a `documentation` phase, that phase commits files the run left uncommitted, pushes
+the branch and creates or updates the pull request. It commits only files that a phase report names or
+that it edited itself. If you changed one of those files too, your edit is committed with it. The
+`COMMITTED` and `LEFT_UNCOMMITTED` lines, printed after the phase and in the final summary, list what
+was committed and what was left. It never pushes to a base branch: the
+remote's default, your `base_branch`, the open pull request's base, or `main`, `master`, `develop` and
+`trunk`. Docs repo mode has
+[its own steps](CONFIGURATION.md#docs-repository-and-worktrees).
+
 ## Automatic workflow selection
 
-When no explicit workflow is chosen (no `--workflow=`, no `active_workflow`), the orchestrator inspects the change and picks the most fitting recipe by evaluating each recipe's optional `match:` block. This tier sits **between** `active_workflow` and the profile default: explicit choices always win, but intent detection beats the generic default.
+When no explicit workflow is chosen (no `--workflow=`, no `active_workflow`) and no triage applies, the orchestrator inspects the change and picks the most fitting recipe by evaluating each recipe's optional `match:` block. This tier sits **between** `active_workflow` and the profile default: explicit choices always win, but intent detection beats the generic default.
 
 A recipe is a **candidate** only if it carries a non-empty `match:` block (a recipe with no `match:` can only be chosen explicitly). Available signals: `$ARGUMENTS`, `LOC_TOUCHED`, `HAS_MIGRATIONS`, `CONFIG_ONLY`. A candidate **matches iff ALL conditions present in its `match:` block are satisfied** (absent conditions are ignored):
 
@@ -93,7 +192,7 @@ When auto-selection fires it announces:
 
 ## Custom recipes
 
-Place a YAML file under any plugin's `workflows/`. Names must be unique across the marketplace; core recipe names are reserved (a plugin must not reuse them).
+Place a YAML file under any plugin's `workflows/`. Names must be unique across the marketplace; core recipe names, and `fix-batch`, are reserved (a plugin must not reuse them).
 
 ## Project-local workflows
 

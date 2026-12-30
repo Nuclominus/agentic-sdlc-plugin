@@ -12,24 +12,31 @@ single resolve command; `tools/sdlc-lint/test/workflow.test.mjs` holds it to thi
    "the docs-only workflow", "run this as a hotfix recipe" — use that name. Naming a recipe is an
    explicit request, the prose form of tier 1. Skipped when `$ARGUMENTS` contains `--workflow=`
    or `--no-auto-workflow`.
-3. **(tier 2)** Else if `EFFECTIVE_PROFILE` (from sdlc.local.yaml) specifies `active_workflow`,
+3. **(tier 1c)** Else, on `--resume`, if the run's saved `_brief.md` carries a valid `triage` block
+   (`kind: other` included) or `.checkpoint/_run.json` carries a `scope`, and `_run.json` names a
+   workflow, use that workflow. Any other run resolves its recipe again. A saved `scope` stays the
+   plan's `scope`, also when `--workflow=NAME` picks another recipe. `--no-auto-workflow` does not switch this tier off.
+4. **(tier 1d)** Else if the brief's `triage` picks a recipe (Step 1.4 below), use it. Skipped when
+   `$ARGUMENTS` contains `--no-auto-workflow`.
+5. **(tier 2)** Else if `EFFECTIVE_PROFILE` (from sdlc.local.yaml) specifies `active_workflow`,
    use that as `WORKFLOW_NAME`. *(Iteration 4+)*
-4. **(tier 3)** **Else run match-based auto-selection** (Step 1.5 below): evaluate every
+6. **(tier 3)** **Else run match-based auto-selection** (Step 1.5 below): evaluate every
    discovered recipe's `match:` block against the diff signals + `$ARGUMENTS`. If
    exactly one recipe is selected, use its `name` as `WORKFLOW_NAME`. Skipped when
    `$ARGUMENTS` contains `--no-auto-workflow`, or when tiers 1–2 already resolved a name.
-5. **(tier 4)** Else if the PRIMARY profile declared a `workflow:` in its `manifest.yaml`
+7. **(tier 4)** Else if the PRIMARY profile declared a `workflow:` in its `manifest.yaml`
    (`CONTEXT.profile_default_workflow`), use that. *(Generic — any profile may set it;
    e.g. a platform profile sets `workflow: <its-recipe>`.)*
-6. **(tier 5)** Otherwise: `WORKFLOW_NAME = "default"`.
+8. **(tier 5)** Otherwise: `WORKFLOW_NAME = "default"`.
 
 The resolved tier is reported as `workflow.tier` in the plan JSON (`--workflow`, `named_in_prose`,
-`active_workflow`, `auto`, `profile_default`, `fallback`), alongside `workflow.available` — the
+`resume`, `triage`, `active_workflow`, `auto`, `profile_default`, `fallback`), alongside `workflow.available` — the
 sorted, deduped set of recipe names this consumer could name.
 
 ### Orchestration policy (ADR-0045)
 
-After the phases resolve, the policy resolves (`plugins/sdlc/tools/resolve/policy.mjs`):
+The policy's name and file (1–3) resolve before the recipe, because triage must know which phases it
+requires. The rest (4–5) runs once the phases are resolved (`plugins/sdlc/tools/resolve/policy.mjs`):
 
 1. **Name.** `--policy=NAME`, then the policy a resumed run started with (`_run.json.policy`),
    then `active_policy` in sdlc.local.yaml, then `standard`. A bare `--policy` or `--policy NAME`
@@ -76,7 +83,7 @@ The plugin glob covers core (`sdlc/workflows/`) and every plugin that ships a `w
 ```
 
 - Workflow names should be unique across the marketplace. Core recipe names
-  (`default`, `bugfix`, `hotfix`, `refactor`, `docs-only`, `analysis`, `testing`, `debug`) are reserved
+  (`default`, `bugfix`, `hotfix`, `refactor`, `docs-only`, `analysis`, `testing`, `debug`, `quick-fix`, `fix-batch`) are reserved
   — a plugin must not reuse them. A **project** MAY reuse any name to deliberately shadow a plugin recipe.
 
 Project-local recipes are validated against the same `schemas/workflow.schema.json` (Step 2 below,
@@ -189,10 +196,37 @@ never silently.
 
 - **No hit and no such token** → print nothing, fall through.
 
+## Step 1.4: Triage in the brief (ADR-0056)
+
+`tools/resolve/triage.mjs` reads the optional `triage` block from the brief's frontmatter
+(`--brief=<path>`, or the saved `_brief.md` on `--resume`). A malformed block in `--brief` halts with
+the field name; in a saved brief it is a warning and the tier abstains. The first matching row wins:
+
+| Row | Condition | Recipe |
+| --- | --- | --- |
+| 1 | no `triage`, or `kind: other` | the tier abstains |
+| 2 | more than 5 fixes | **HALT**: split the brief |
+| 3 | `risk: sensitive` or `surface: several` | the profile default |
+| 4 | one fix, `cause: known` | `quick-fix`; the profile default when the policy's `requires_phases` names a phase `quick-fix` lacks |
+| 5 | anything else | the profile default, until `fix-batch` ships |
+
+"Profile default" is the PRIMARY profile's `workflow:`, else `default`. Row 2 halts only when this
+tier decides: `--workflow=NAME`, a recipe named in the request and `--no-auto-workflow` avoid it.
+
+Prints, for example:
+
+```text
+🧭 Triage: 1 fix, cause known, one area → 'quick-fix'. Override with --workflow=NAME.
+```
+
+`plan.triage` is `null` when the tier abstains, otherwise `{values, row, recipe, overridden}`.
+`overridden` is true when another tier chose a different recipe. `proof` is validated and carried, and
+affects nothing yet.
+
 ## Step 1.5: Match-based auto-selection
 
 This tier fires **only** when tiers 1–2 above did NOT resolve a `WORKFLOW_NAME`
-(no `--workflow=NAME`, no recipe named in the request, no `active_workflow`). It detects intent from the diff
+(no `--workflow=NAME`, no recipe named in the request, no resumed or triaged recipe, no `active_workflow`). It detects intent from the diff
 signals and `$ARGUMENTS`, choosing a more specific recipe than the generic
 profile default. It is **deterministic** — the same inputs always yield the same
 result.
@@ -201,8 +235,8 @@ result.
 profile default) when ANY of these hold:
 
 - `$ARGUMENTS` contains `--no-auto-workflow`, OR
-- tier 1 (`--workflow=NAME`), tier 1b (a recipe named in the request) or tier 2
-  (`active_workflow`) already resolved a name.
+- tier 1 (`--workflow=NAME`), tier 1b (a recipe named in the request), tier 1c (a resumed run),
+  tier 1d (triage) or tier 2 (`active_workflow`) already resolved a name.
 
 **Signals available at selection time** (computed by Step 0c's `computeDiffSignals`): `LOC_TOUCHED` (integer),
 `SIZE_UNKNOWN` (reason or null), `HAS_MIGRATIONS` (boolean), `CONFIG_ONLY` (boolean), and the raw
@@ -304,10 +338,26 @@ present, types match, and no unknown properties exist). If validation fails → 
    File: {file_path}
 ```
 
+### Recipe fields
+
+| Field | Where | Meaning |
+| --- | --- | --- |
+| `name`, `phases` | top level | required |
+| `description`, `match`, `caps.max_total_cost_usd` | top level | optional |
+| `scope: {max_files?, max_loc?}` | top level | size limits on the change (integers ≥ 1, at least one), tests included; judged by a scope gate. `sdlc.local.yaml` may override them under `scope_limits.<recipe>` |
+| `when` | phase | conditional expression |
+| `plan: false` | phase | one pass with no plan-approval pause; absent, development keeps its two passes |
+| `gate: {after, min_severity}` | phase | dispatched only when an earlier phase reported a finding at or above the severity |
+| `gate: {scope: true}` | phase | judged on this run's diff: skipped when it is within `scope` and touches no sensitive path; a secret word in an added line, `sensitive` or `unknown` dispatches it; `oversize` is decided by the policy's `on_cap` |
+| `loop: {return_to, max_rounds}` | phase | bounded iterate-back |
+| `heal: {max_attempts}` | phase | self-healing of mechanical build failures |
+
+A `gate` takes exactly one of its two shapes.
+
 Extract `phases` array. Normalize each element, **preserving its shape**:
 
 - String element `"foo"` → `{name: "foo"}`
-- Object element `{name: "foo", when?, loop?}` → keep as-is (the optional `loop: {return_to, max_rounds}` is carried through to execution)
+- Object element `{name: "foo", when?, plan?, gate?, loop?, heal?}` → keep as-is (the optional `loop: {return_to, max_rounds}` is carried through to execution)
 - Parallel group `{parallel: ["a", "b", ...]}` → keep as-is (one ordered slot whose members run concurrently)
 
 ## Step 3: Acyclic validation (Iteration 0)

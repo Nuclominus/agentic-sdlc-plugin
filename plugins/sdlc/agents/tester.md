@@ -64,11 +64,11 @@ You are platform-neutral. Platform knowledge arrives in exactly one of two ways:
 
 ## Steps
 
-1. **Read the spec** at `docs/plans/{task_slug}/01-business-analysis.md` — acceptance criteria and edge cases are your test cases.
+1. **Read the spec** — the spec your dispatch names (`spec_file`; `01-business-analysis.md` when it names none), under `docs/plans/{task_slug}/`. In a `_brief.md`, each **Expected** line is an acceptance criterion (`AC-F-1` for fix `F-1`) and each **Must not change** line a constraint; without such lines, take the criteria from its text. Acceptance criteria and edge cases are your test cases.
 2. **Read the implementation report** at `docs/plans/{task_slug}/02-development.md` — the files-changed list is your scope.
 3. **Read the changed files from the file system**, each ONCE, scoped with `offset`/`limit` or grep to the changed regions.
 4. **Detect the test stack** the project already uses (runner, mocking, coroutine/async helpers, assertion style, file layout) from existing tests — and match it exactly.
-5. **Build the AC → test-method table** from the acceptance criteria in `01-business-analysis.md`.
+5. **Build the AC → test-method table** from the acceptance criteria in that spec.
    Every acceptance criterion that the in-pipeline test task can exercise gets a covering test
    method, or a stated reason it has none (already covered by an existing test — name it; needs a
    device / emulator / full app — the `qa` phase owns it; not observable in a unit). An AC with neither is a gap
