@@ -131,7 +131,8 @@ a phase that `quick-fix` lacks (`goal` requires `test`), the full recipe runs in
 skips security only when the change is at most 5 files and 200 lines (tests included), touches no
 sensitive path, and adds no line with a word such as `password`, `secret`, `token` or `api_key`.
 If the change cannot be fully measured, for example because of a binary file or a changed submodule,
-security runs. To change the limits, see
+security runs. If you resume a run whose documentation phase did not finish, the change is measured
+again. To change the limits, see
 [Configuration](CONFIGURATION.md#small-fix-limits-scope_limits-sensitive_paths).
 
 **When the run stops.**

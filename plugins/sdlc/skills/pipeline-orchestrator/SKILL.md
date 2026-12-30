@@ -246,7 +246,7 @@ that status is available to a wrapper script, but it is not the hosting session'
 | `workflow.autoselected` | `CONTEXT.workflow_autoselected` | Step 1d-2 preview |
 | `workflow.resolved_phases` | `CONTEXT.resolved_phases[]` | Step 3 — replaces any hardcoded list |
 | `workflow.spec_file` | `CONTEXT.spec_file` — the file under `docs/plans/{task_slug}/` that holds the requirements | 3b-1 trailer; every `{spec_file}` in the base prompts |
-| `scope` | `CONTEXT.scope` — `null`, or `{max_files, max_loc, sensitive_paths}` | 3-checkpoint-init, which saves it; 3-gate-scope's command reads the saved copy |
+| `scope` | `CONTEXT.scope` — `null`, or `{max_files, max_loc, sensitive_paths}`; on `--resume`, the one saved in `_run.json`, whatever recipe `--workflow` picked | 3-checkpoint-init, which saves it; 3-gate-scope's command reads the saved copy |
 | `triage` | `CONTEXT.triage` — `null`, or `{values, row, recipe, overridden}` | nothing in the run: the recipe is already chosen from it, never re-choose |
 | `profile.agents_per_phase` | `EFFECTIVE_PROFILE.agents_per_phase` | Step 3b agent selection |
 | `profile.convention_skills` | `EFFECTIVE_PROFILE.convention_skills` | Step 3b-1a |
@@ -493,6 +493,12 @@ since: 2026-07-06
     this file, but the plain-resume path never otherwise touches it, so a copy left over from
     before the interruption must not leak into the resumed phase's own `3e` check as that phase's
     result.
+3c. Only when `CONTEXT.scope` is not null, run this before item 4. If security was skipped by the
+    scope check and `documentation` is not finished, it removes the `skipped` checkpoints, so those
+    phases are decided again in their normal order (3-gate-scope first). If it fails, HALT with its error.
+    ```bash
+    node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" scope "docs/plans/{task_slug}" --resume --json
+    ```
 4. Read `.checkpoint/*.json` (ignore `_run.json`, any `*.tmp`, and any file that fails to parse or
    lacks `status` — those units are treated as NOT complete). Build `CONTEXT.completed_units` —
    the set of resolved-phase unit ids (`{phase}` or `{phase}-{aspect}`) whose checkpoint status ∈
@@ -703,7 +709,7 @@ like any other plain phase (`status ∈ {completed, skipped}` ⇒ done) — no c
 `tools/sdlc-lint/lib/resume.mjs` is required, and none should be made.
 
 **3-gate-push. Before `documentation` — may this run be pushed?** Only when `CONTEXT.scope` is not null;
-otherwise skip this step. Also after a resume. A push publishes every commit of the run, also lines a
+otherwise skip this step. Also after a resume, even when `--workflow` picked another recipe. A push publishes every commit of the run, also lines a
 later commit removed. Run, from the same directory as `--start`:
 
 ```bash

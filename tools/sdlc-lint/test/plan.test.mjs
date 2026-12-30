@@ -2320,6 +2320,54 @@ test("scope: --resume of a started run prints neither line, but still computes t
   } finally { t.done(); }
 });
 
+const SAVED_SCOPE = { max_files: 3, max_loc: 90, sensitive_paths: ["auth"] };
+
+test("scope: --resume without triage restores the recipe and the scope of a run that saved one", () => {
+  const t = triageWorld();
+  try {
+    const { plan, halt, prints } = t.saved({ workflow: "quick-fix", scope: SAVED_SCOPE }, "Plain description.\n")();
+    assert.equal(halt, null);
+    assert.deepEqual([plan.workflow.name, plan.workflow.tier], ["quick-fix", "resume"]);
+    assert.deepEqual(plan.scope, SAVED_SCOPE);
+    assert.deepEqual(scopePrints(prints), []);
+  } finally { t.done(); }
+});
+
+test("scope: an explicit --workflow on --resume picks the recipe but keeps the saved scope", () => {
+  for (const text of ["Plain description.\n", fixBrief()]) {
+    const t = triageWorld();
+    try {
+      const { plan, halt } = t.saved({ workflow: "quick-fix", scope: SAVED_SCOPE }, text)("--workflow=demo-flow");
+      assert.equal(halt, null);
+      assert.deepEqual([plan.workflow.name, plan.workflow.tier], ["demo-flow", "--workflow"]);
+      assert.deepEqual(plan.scope, SAVED_SCOPE, "the push checks read plan.scope");
+    } finally { t.done(); }
+  }
+});
+
+test("scope: --resume of a run that saved none selects as before and gets none", () => {
+  const t = triageWorld();
+  try {
+    for (const scope of [undefined, null]) {
+      const { plan } = t.saved({ workflow: "quick-fix", scope }, "Plain description.\n")();
+      assert.deepEqual([plan.workflow.name, plan.workflow.tier, plan.scope], ["demo-flow", "profile_default", null]);
+    }
+  } finally { t.done(); }
+});
+
+test("both push checks follow the scope a resumed run saved", () => {
+  const text = orchestratorText();
+  assert.match(between(text, "#### 0-context.", "#### 0-boundaries."), /\n\| `scope` \|[^\n]*on `--resume`[^\n]*saved in `_run\.json`[^\n]*whatever recipe/);
+  assert.match(between(text, "**3-gate-push.", "**3-loop. Loop phase"), /`CONTEXT\.scope` is not null[^]*resume[^]*even when `--workflow` picked another recipe/);
+});
+
+test("a resumed run judges a scope skip again before documentation", () => {
+  const resume = between(orchestratorText(), "**Resume mode.**", "5. **MUST PRINT VERBATIM:**");
+  const at = resume.indexOf('scope "docs/plans/{task_slug}" --resume --json');
+  assert.ok(at > resume.indexOf("\n3b. ") && at < resume.indexOf("\n4. "), "before the checkpoints are read");
+  assert.match(resume.slice(resume.indexOf("\n3c. "), resume.indexOf("\n4. ")), /`CONTEXT\.scope` is not null[^]*fails[^]*HALT/);
+});
+
 test("a skip-rule or scope-gate injection is appended to the framework's text, never replaces it", () => {
   const check = (plan, own) => {
     const text = plan.profile.phase_prompts_injection.development;

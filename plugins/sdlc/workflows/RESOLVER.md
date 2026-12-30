@@ -13,8 +13,9 @@ single resolve command; `tools/sdlc-lint/test/workflow.test.mjs` holds it to thi
    explicit request, the prose form of tier 1. Skipped when `$ARGUMENTS` contains `--workflow=`
    or `--no-auto-workflow`.
 3. **(tier 1c)** Else, on `--resume`, if the run's saved `_brief.md` carries a valid `triage` block
-   (`kind: other` included) and `.checkpoint/_run.json` names a workflow, use that workflow. A run
-   without triage resolves its recipe again. `--no-auto-workflow` does not switch this tier off.
+   (`kind: other` included) or `.checkpoint/_run.json` carries a `scope`, and `_run.json` names a
+   workflow, use that workflow. Any other run resolves its recipe again. A saved `scope` stays the
+   plan's `scope`, also when `--workflow=NAME` picks another recipe. `--no-auto-workflow` does not switch this tier off.
 4. **(tier 1d)** Else if the brief's `triage` picks a recipe (Step 1.4 below), use it. Skipped when
    `$ARGUMENTS` contains `--no-auto-workflow`.
 5. **(tier 2)** Else if `EFFECTIVE_PROFILE` (from sdlc.local.yaml) specifies `active_workflow`,

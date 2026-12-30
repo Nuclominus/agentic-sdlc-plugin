@@ -22,7 +22,7 @@ import {
   mergeProfiles, applyLocalOverrides, parseFrameworkOverrides, parseModelOverrides, parseSensitivePaths, renderOverridesPrint, renderModelPrint, renderStackPrint,
   mergeRoleExpertise, renderRoleExpertiseBlock, renderSkillsBlock,
 } from "./profile.mjs";
-import { discoverRecipes, resolveWorkflowName, locateRecipe, validateWorkflow, normalizePhases, validateAcyclic, buildResolvedPhases, renderWorkflowPrint, availableNames, phaseNames, readRunWorkflow } from "./workflow.mjs";
+import { discoverRecipes, resolveWorkflowName, locateRecipe, validateWorkflow, normalizePhases, validateAcyclic, buildResolvedPhases, renderWorkflowPrint, availableNames, phaseNames, readRunWorkflow, readRunScope } from "./workflow.mjs";
 import { resolveCostCap, renderCapOverridePrint, renderCapMultiplierPrint, expandRows, estimate, renderDryRun, renderHeadlessDryRun } from "./caps.mjs";
 import { discoverPolicies, resolvePolicyName, readRunPolicy, locatePolicy, validatePolicy, checkPolicyName, checkRequiredPhases, mergePolicy, applyPolicyToPhases, renderPolicyPrint, DEFAULT_POLICY } from "./policy.mjs";
 import { loadCheckpoints, doneUnitIds } from "../run/reentry.mjs";
@@ -830,12 +830,14 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
   const recipes = discoverRecipes({ projectRoot: cwd, installs, enabled });
   let triage = brief.triage ?? null;
   let resumedWorkflow = null;
+  let savedScope = null;
   if (resumeSlug) {
     const runDir = join(cwd, "docs", "plans", resumeSlug);
     const saved = readRunTriage(runDir);
     if (saved.warning) warn(`WARN: --resume: ${saved.warning}`);
     triage = saved.triage;
-    if (triage) resumedWorkflow = readRunWorkflow(join(runDir, ".checkpoint"));
+    savedScope = readRunScope(join(runDir, ".checkpoint"));
+    if (triage || savedScope) resumedWorkflow = readRunWorkflow(join(runDir, ".checkpoint"));
   }
   const triaged = selectByTriage({
     triage, recipes, requiredPhases: policyDoc.requires_phases ?? [], policyName: policyName.name, profileDefault: effective.profile_default_workflow,
@@ -903,6 +905,9 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
       }
     }
   }
+
+  // The push checks follow what the run promised at its start, whatever recipe a resume picks.
+  if (savedScope) scope = savedScope;
 
   // A recipe names PHASES; the core manifest binds the agent. A phase nothing binds is not a
   // crash — the orchestrator's 3a skips it — but it must be said before the run, not discovered

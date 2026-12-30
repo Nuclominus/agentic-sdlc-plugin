@@ -12,7 +12,8 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
   block in the brief's frontmatter says whether this is a fix, how wide and how risky it is, and
   whether the cause is known. One fix with a known cause runs `quick-fix`; a sensitive or wide one runs
   the profile's full recipe; more than five fixes halt. Triage ranks above `active_workflow` and below
-  `--workflow=NAME`; `--no-auto-workflow` turns it off. A resumed run with triage keeps its recipe.
+  `--workflow=NAME`; `--no-auto-workflow` turns it off. A resumed run with triage or a scope keeps its
+  recipe, and its push check stays on whatever `--workflow` names.
 - **Core recipe `quick-fix`**: development in one pass without plan approval, review, QA, then
   security only when the finished change is over 5 files or 200 lines, touches a sensitive path, adds a
   line with a secret word, or cannot be measured. Self-healing compares the one-pass development with
@@ -23,6 +24,7 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
   the network security configuration, shrinker rules and keystores.
 - For recipes with a scope, the run checks its commits for secret words before the push. An unresolved
   one asks; a headless run stops with nothing pushed.
+- When a run is resumed before its documentation phase finished, a security skip is judged again.
 - `run/cli.mjs` commands `scope`, `leftovers`, `push-branch` and `pr-body`.
 
 ### Changed

@@ -1,9 +1,9 @@
 // A small-fix run promises a small, non-sensitive change; this measures the change it really made.
 // Only `within` lets a run skip security, so everything unread or unmeasured must come out `unknown`.
-import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { capAction, readRunPolicyValues, runIdentity } from "./loop.mjs";
-import { loadCheckpoints } from "./reentry.mjs";
+import { doneUnitIds, loadCheckpoints } from "./reentry.mjs";
 import {
   blindSpot, currentState, matchCommits, matchPlaces, measureChange, readVersions, scanCommits, scanPush, scanVersions, takeBaseline,
 } from "./scope-measure.mjs";
@@ -123,6 +123,20 @@ export function startScope({ checkpointDir, cwd = process.cwd() }) {
   }
   writeState(checkpointDir, { ...state, start_tree, start_head });
   return { start_tree, warnings };
+}
+
+/**
+ * On a resume: forgets the skipped phases when the scope check skipped security, so it judges the change as it is
+ * now. A skip without a readable check counts as one. A finished documentation phase, or a security phase that ran, stays.
+ */
+export function reopenScope({ checkpointDir }) {
+  const { problem } = readRunScope(checkpointDir);
+  const last = readState(checkpointDir).state.checks.at(-1);
+  const { units } = loadCheckpoints(checkpointDir);
+  if (problem?.endsWith("carries no scope") || (last && last.verdict !== "within") || doneUnitIds(units).has("documentation")) return { reopened: [] };
+  const reopened = [...units].filter(([, u]) => u.status === "skipped").map(([id]) => id).sort();
+  for (const id of reopened) rmSync(join(checkpointDir, `${id}.json`));
+  return { reopened };
 }
 
 const stamp = (now) => new Date(now).toISOString().replace(/\.\d{3}Z$/, "Z");

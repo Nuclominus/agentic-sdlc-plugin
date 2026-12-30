@@ -438,6 +438,14 @@ export function readRunWorkflow(checkpointDir) {
   } catch { return null; }
 }
 
+/** The scope a run was started with, or null. */
+export function readRunScope(checkpointDir) {
+  try {
+    const scope = JSON.parse(readFileSync(join(checkpointDir, "_run.json"), "utf8"))?.scope;
+    return scope && typeof scope === "object" ? scope : null;
+  } catch { return null; }
+}
+
 /** Step 1 — the name precedence, tier by tier. */
 export function resolveWorkflowName({ args = "", activeWorkflow = null, recipes = [], signals = null, profileDefault = null, triaged = null, resumedWorkflow = null } = {}) {
   const warnings = [];

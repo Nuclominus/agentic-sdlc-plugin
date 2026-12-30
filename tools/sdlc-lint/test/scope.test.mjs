@@ -652,6 +652,52 @@ const secrets = (w, expected, verdict = "sensitive", history = []) => {
   return r;
 };
 
+const phaseFile = (w, phase, status) => writeFileSync(join(w.checkpointDir, `${phase}.json`), JSON.stringify({ phase, status, completed_at: "2026-12-30T00:00:00Z" }));
+const phaseFiles = (w) => readdirSync(w.checkpointDir).filter((f) => !f.startsWith("_")).sort();
+const reopen = (w) => {
+  const r = w.cli(["x", "--resume", "--json"]);
+  return { code: r.status, ...JSON.parse(r.stdout) };
+};
+
+scenario("a resume forgets a scope skip while documentation is open, so the change is judged again", {}, (w) => {
+  w.start();
+  w.write("a.txt", "one\ntwo\n");
+  assert.equal(w.check().verdict, "within");
+  phaseFile(w, "development", "completed");
+  phaseFile(w, "security", "skipped");
+  phaseFile(w, "remediation", "skipped");
+  const r = reopen(w);
+  assert.deepEqual([r.code, r.reopened], [0, ["remediation", "security"]]);
+  assert.deepEqual(phaseFiles(w), ["development.json"]);
+  w.write("auth/Token.kt", "class Token2\n");
+  assert.equal(w.check().verdict, "sensitive");
+});
+
+scenario("a resume keeps every checkpoint once documentation ended, or when security ran", {}, (w) => {
+  w.start();
+  w.write("a.txt", "one\ntwo\n");
+  w.check();
+  phaseFile(w, "security", "skipped");
+  phaseFile(w, "documentation", "completed");
+  assert.deepEqual(reopen(w).reopened, []);
+  rmSync(join(w.checkpointDir, "documentation.json"));
+  w.write("auth/Token.kt", "class Token2\n");
+  w.check();
+  phaseFile(w, "security", "completed");
+  phaseFile(w, "remediation", "skipped");
+  assert.deepEqual(reopen(w).reopened, []);
+  assert.deepEqual(phaseFiles(w), ["remediation.json", "security.json"]);
+});
+
+scenario("a resume reopens a skip no readable scope record explains, and nothing without a saved scope", {}, (w) => {
+  phaseFile(w, "security", "skipped");
+  writeFileSync(join(w.checkpointDir, "_scope.json"), "{");
+  w.manifest("run-1", { scope: undefined });
+  assert.deepEqual(reopen(w).reopened, []);
+  w.manifest();
+  assert.deepEqual(reopen(w).reopened, ["security"]);
+});
+
 test("the scan and both development instructions share one word list", () => {
   for (const text of [SECURITY_LITE_INJECTION, SCOPE_GATED_INJECTION]) assert.ok(text.includes(`'${SECRET_WORDS}'`));
 });

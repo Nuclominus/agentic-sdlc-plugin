@@ -26,7 +26,9 @@ in [[planning/f2-small-fix-triage]].
    resolver picks the recipe from them with a fixed table (`resolve/triage.mjs`). No model decides.
 2. Triage ranks above `active_workflow`: it describes this task, the setting describes the project.
    `--workflow=NAME` and a recipe named in the request still win, and `--no-auto-workflow` turns
-   triage off. A resumed run whose saved brief carries triage keeps the recipe it started with.
+   triage off. A resumed run whose saved brief carries triage, or whose `_run.json` carries a `scope`,
+   keeps the recipe it started with. The saved scope outlives an explicit `--workflow` on resume, so
+   the push check cannot be switched off.
 3. A sensitive or wide fix takes the profile's full recipe, even when the cause is known. A policy
    that requires a phase `quick-fix` lacks also falls back to the full recipe.
 4. The core recipe `quick-fix` runs development in one pass (`plan: false`): the brief is the plan.
@@ -42,6 +44,8 @@ in [[planning/f2-small-fix-triage]].
    reports path, line and commit, never a value. The developer's own report plays no part.
 8. Projects set their limits with `scope_limits` and add patterns with `sensitive_paths`. Limits
    never affect the sensitive-path or secret check, and patterns can only be added.
+   A skip holds only for the change that was judged: a resume before documentation finished removes it
+   (`scope --resume`) and the check runs again.
 9. An oversize change follows the policy's `on_cap`; going on always runs security.
 
 **Before the push.**

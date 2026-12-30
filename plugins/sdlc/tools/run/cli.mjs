@@ -12,7 +12,7 @@ import { finishRun } from "./finish.mjs";
 import { sealStale } from "./seal.mjs";
 import { resumePreflight } from "./reentry.mjs";
 import { recordRound, recordAnswer, prepareDelta } from "./loop.mjs";
-import { startScope, checkScope, answerScope, secretHistory, checkPush, answerPush } from "./scope.mjs";
+import { startScope, reopenScope, checkScope, answerScope, secretHistory, checkPush, answerPush } from "./scope.mjs";
 import { startLeftovers, commitLeftovers, pushBranch, writePrBody } from "./publish.mjs";
 
 const args = process.argv.slice(2);
@@ -31,7 +31,7 @@ function usage() {
   console.error("       loop <slug-or-dir> --phase <name> [--kind review|test|security|qa] [--max-rounds <n>] [--aspects <n>] [--pass <label>] --summary <count lines> [--blocked] [--json]");
   console.error("       loop <slug-or-dir> --phase <name> --answer <choice> [--pass <label>] [--note <text>] [--json]");
   console.error("       delta <slug-or-dir> --phase <name> --report <path> [--pass <label> | --from <phase>] [--json]");
-  console.error("       scope <slug-or-dir> [--start | --answer continue|stop] [--json]");
+  console.error("       scope <slug-or-dir> [--start | --resume | --answer continue|stop] [--json]");
   console.error("       scope <slug-or-dir> --history | --push [--answer push|stop] [--json]");
   console.error("       leftovers <run-dir> --start | --commit [--json]   (--commit reads 05-paths.txt, 05-own.txt and 05-message.txt from the run dir)");
   console.error("       push-branch <run-dir> [--json]   (reads 05-pr.json from the run dir when it is there)");
@@ -91,9 +91,9 @@ if (!["finish", "seal-stale", "resume-check", "loop", "delta", "scope", "leftove
   const target = args[1] && !args[1].startsWith("--") ? args[1] : null;
   const answering = args.includes("--answer");
   const answer = opt("--answer");
-  const modes = ["--start", "--push", "--history"].filter((flag) => args.includes(flag));
+  const modes = ["--start", "--resume", "--push", "--history"].filter((flag) => args.includes(flag));
   const mode = modes[0] ?? null;
-  const stray = args.slice(2).some((a, i) => !["--start", "--push", "--history", "--answer", "--json"].includes(a) && args[i + 1] !== "--answer");
+  const stray = args.slice(2).some((a, i) => !["--start", "--resume", "--push", "--history", "--answer", "--json"].includes(a) && args[i + 1] !== "--answer");
   if (!target || stray || modes.length > 1 || (answering && (answer == null || (mode && mode !== "--push")))) {
     code = usage();
   } else {
@@ -106,6 +106,9 @@ if (!["finish", "seal-stale", "resume-check", "loop", "delta", "scope", "leftove
       if (mode === "--start") {
         r = startScope({ checkpointDir, cwd });
         text = `scope: baseline ${r.start_tree ?? "—"}`;
+      } else if (mode === "--resume") {
+        r = reopenScope({ checkpointDir });
+        text = `scope: reopened ${r.reopened.join(", ") || "nothing"}`;
       } else if (mode === "--history") {
         r = secretHistory({ checkpointDir, cwd });
         text = [...r.entries.map((e) => `${e.at} ${e.commit}: ${e.state}`), ...r.problems].join("\n") || "no entries";
