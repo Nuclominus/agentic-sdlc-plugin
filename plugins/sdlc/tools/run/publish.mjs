@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { TREE_ID, runIdentity } from "./loop.mjs";
 import { scopeBaseline } from "./scope.mjs";
-import { tooOld, unattendedEnv } from "../land/git.mjs";
+import { mainWorktreeRoot, tooOld, unattendedEnv } from "../land/git.mjs";
 import { parseYaml } from "../resolve/yaml.mjs";
 
 export const LEFTOVERS_FILE = "_leftovers.json";
@@ -189,12 +189,20 @@ function onAFork(root, remote, target, pr) {
 }
 
 function configuredBase(cwd) {
-  let text;
-  try { text = readFileSync(join(cwd, ".sdlc", "sdlc.local.yaml"), "utf8"); } catch { return null; }
-  try {
-    const base = parseYaml(text)?.base_branch;
-    return typeof base === "string" && base ? base : null;
-  } catch { throw new Error(".sdlc/sdlc.local.yaml could not be read, so its base_branch is unknown"); }
+  const unknown = () => new Error(".sdlc/sdlc.local.yaml could not be read, so its base_branch is unknown");
+  // The file is often git-ignored, and then a linked worktree has no copy of it.
+  for (const dir of [cwd, join(mainWorktreeRoot(cwd), openRepo(cwd).prefix)]) {
+    let text;
+    try { text = readFileSync(join(dir, ".sdlc", "sdlc.local.yaml"), "utf8"); } catch (e) {
+      if (e.code === "ENOENT") continue;
+      throw unknown();
+    }
+    let base;
+    try { base = parseYaml(text)?.base_branch ?? null; } catch { throw unknown(); }
+    if (base !== null && (typeof base !== "string" || !base.trim())) throw new Error("base_branch in .sdlc/sdlc.local.yaml is not a branch name");
+    return base;
+  }
+  return null;
 }
 
 /** Throws when the branch or its push target is a base branch; returns the warnings when that cannot be told. */

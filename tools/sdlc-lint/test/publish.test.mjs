@@ -190,7 +190,7 @@ test("an unknown default branch refuses the usual base names and warns for the o
 });
 
 test("the configured base branch and the usual base names are protected beside the default branch", () => {
-  const cases = [["release", "base_branch: release\n", /'release' is the base branch/], ["develop", null, /'develop' is a usual name/], ["fix", "base_branch: [\n", /base_branch is unknown/]];
+  const cases = [["release", "base_branch: release\n", /'release' is the base branch/], ["develop", null, /'develop' is a usual name/], ["fix", "base_branch: [\n", /base_branch is unknown/], ["fix", "base_branch: 7\n", /not a branch name/]];
   for (const [branch, yaml, why] of cases) {
     const w = world({ branch });
     if (yaml) w.write(".sdlc/sdlc.local.yaml", yaml);
@@ -204,6 +204,22 @@ test("the configured base branch and the usual base names are protected beside t
   const sub = world({ branch: "release", project: "app" });
   sub.write("app/.sdlc/sdlc.local.yaml", "base_branch: release\n");
   assert.match(sub.push().error ?? "", /'release' is the base branch/);
+  const folder = world();
+  mkdirSync(join(folder.root, ".sdlc", "sdlc.local.yaml"), { recursive: true });
+  assert.match(folder.push().error ?? "", /base_branch is unknown/);
+});
+
+test("a linked worktree without its own settings file uses the one of the main checkout", () => {
+  for (const project of ["", "app"]) {
+    const w = world({ project, files: { [join(project, "kept.txt")]: "x\n" } });
+    w.write(join(project, ".sdlc/sdlc.local.yaml"), "base_branch: release\n");
+    w.git("worktree", "add", "-q", "-b", "release", join(w.top, "linked"));
+    const cwd = join(w.top, "linked", project);
+    mkdirSync(join(cwd, "docs", "plans", "x", ".checkpoint"), { recursive: true });
+    const r = spawnSync("node", [CLI, "push-branch", "docs/plans/x", "--json"], { cwd, encoding: "utf8", env: ENV });
+    assert.match(JSON.parse(r.stdout).error ?? "", /'release' is the base branch/, project);
+    assert.equal(w.onOrigin("release"), "");
+  }
 });
 
 test("a failing hook leaves the index as it was, and none of its output is shown", () => {
