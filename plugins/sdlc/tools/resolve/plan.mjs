@@ -17,6 +17,7 @@ import { resolveStack } from "./detect.mjs";
 import { preflight } from "./deps.mjs";
 import { loadSkillSets, skillSetRoleRows, skillScope } from "./skillsets.mjs";
 import { catalogReport } from "./catalogs.mjs";
+import { jqReport } from "./hooktools.mjs";
 import { computeDiffSignals, applySkipRules, renderSkipPrint } from "./skiprules.mjs";
 import {
   mergeProfiles, applyLocalOverrides, parseFrameworkOverrides, parseModelOverrides, renderOverridesPrint, renderModelPrint, renderStackPrint,
@@ -528,7 +529,7 @@ export function resolveProfile({ cwd = process.cwd(), args = "", env = process.e
   if (stack.forced_unresolved) {
     const known = stack.known_stacks.length ? stack.known_stacks.join(", ") : "none installed";
     return {
-      prints, warnings, headless, roots, deps,
+      prints, warnings, headless, roots, installs, enabled, deps,
       halt: `❌ --stack=${stack.forced_unresolved}: no installed foundation declares that stack.\n   Installed foundations: ${known}`,
     };
   }
@@ -669,8 +670,8 @@ export function resolveExpertise({ cwd = process.cwd(), args = "", env = process
  * The SAME preflight a run executes, resolved against this project, but read-only — `stamp:false`,
  * so diagnosing never moves the fast path — and never enforcing: a missing `block` dependency is
  * reported in `would_abort_pipeline`, not acted on. Skill catalogs get the full report
- * (./catalogs.mjs); `--probe` adds `<tool> --version` for their host tools, which spawns, and
- * which the pipeline itself never does.
+ * (./catalogs.mjs); `--probe` adds `<tool> --version` for their host tools and runs the `jq` the
+ * hooks depend on (./hooktools.mjs). Both spawn, which the pipeline itself never does.
  */
 export function resolveDeps({ cwd = process.cwd(), args = "", env = process.env, mode = "installed", probe = false } = {}) {
   const r = resolveProfile({ cwd, args, env, mode, readOnly: true });
@@ -687,6 +688,7 @@ export function resolveDeps({ cwd = process.cwd(), args = "", env = process.env,
     ok: true,
     deps_preflight: depsPreflight,
     skill_catalogs: skillCatalogs,
+    hook_tools: probe ? [jqReport({ installs: r.installs, enabled: r.enabled, env })] : null,
     installed_versions: deps.installed_versions,
     skills_source: deps.skills_source,
     fs_blind_to: deps.fs_blind_to,

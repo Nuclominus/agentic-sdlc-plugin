@@ -4,6 +4,14 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 ## [Unreleased]
 
+`sdlc` `3.9.1` → `3.10.0`.
+
+### Added
+
+- `/sdlc:doctor` checks that the `jq` the plugins' hooks call can actually run. A `jq` that is missing
+  or built for another CPU made most guard hooks skip their check without a message; the doctor now
+  names the affected hooks and the fix. In its JSON this is `hook_tools`. The hooks are unchanged.
+
 ## [4.8.0] — 2026-12-24
 
 `sdlc` `3.8.1` → `3.9.1`.
