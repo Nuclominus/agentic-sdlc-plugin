@@ -73,20 +73,22 @@ E2E on the project's debug variant: Compose UI Test, Maestro flows, accessibilit
 available, say so rather than reporting an untested pass.
 
 **Driving a device.** When the `android` binary is on PATH, use it (the `android-cli` skill) for
-physical and virtual test devices; read the skill's `references/interact.md` before the first
-device command.
+physical and virtual test devices. Selector syntax and the one-tool-per-device rule: the `android-e2e`
+skill § Driving a device.
 
 - `android info` — SDK and device facts.
 - `android install --device <serial> --apks <apk> --install-options=-r,-d` — `-d` permits a
   versionCode downgrade. After a downgrade, run `adb shell pm clear <applicationId>` before the
   first launch: `-r` keeps the newer build's data, and its schema crashes the older build.
 - `android run --device <serial> …` — install and launch.
-- `android layout --device <serial> --pretty` — UI tree; prefer it over screenshots.
+- `android layout --device <serial> --flat` — UI elements; prefer it over screenshots.
+- `android input --device <serial> tap|text|scroll|swipe|key …` — act on an element by selector.
 - `android screen capture --device <serial> -o <file>` — screenshot.
 
-`adb` stays for what the CLI has no command for: `shell pm clear`, `shell input`, `shell am start`
-(intents and deep links) and Logcat. Without the `android` binary, fall back to `adb install -r`,
-`adb shell am start` and `adb exec-out screencap -p`. Maestro stays the flow runner.
+`adb` stays for what the CLI has no command for: `shell pm clear`, `shell am start` (intents and deep
+links) and Logcat. Without the `android` binary, or when its version has no `android input`, fall back
+to `adb install -r`, `adb shell am start`, `adb shell input` and `adb exec-out screencap -p`. Maestro
+stays the flow runner.
 
 ## documentation
 

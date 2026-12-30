@@ -4,6 +4,23 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 ## [Unreleased]
 
+`android-foundation` `3.5.1` → `3.5.2` (patch: device-driving and test-tag guidance).
+
+### Changed
+
+- **Device work uses `android input`** instead of `adb shell input` when the `android` CLI supports
+  it. The `android-e2e` skill documents selectors, waiting and exact matching; `adb shell input`
+  stays as the fallback.
+- **`testTag`s must be visible outside Compose.** `android-compose-ui` now requires
+  `testTagsAsResourceId = true` at the root of every window, and `android-review` checks it. Without
+  it, Maestro `id:` and the `android` CLI cannot see the tags.
+
+### Fixed
+
+- `android-e2e` warns that `android layout` and `android input` leave a helper on the device that
+  stops Maestro from starting, and gives the command that releases it.
+- References to `references/interact.md`, which the upstream `android-cli` skill no longer ships.
+
 ## [4.8.0] — 2026-12-24
 
 `sdlc` `3.8.1` → `3.9.1`.

@@ -81,9 +81,12 @@ skill shows up as a scope-leak finding in `/sdlc:aar`. The fix goes into this pl
 `skill-sets/android-skills.yaml`, or into the role's `when` text.
 
 Device work in `qa` and `debugging` goes through the `android` CLI when the binary is on PATH
-(`install --install-options=-r,-d`, `run`, `layout --pretty`, `screen capture`); `adb` keeps
-`pm clear`, input, `am start`, Logcat and heap dumps, and is the full fallback without the binary
-(#254). A lint/test failure is re-run with `--rerun-tasks --no-build-cache` before it may be called
+(`install --install-options=-r,-d`, `run`, `layout --flat`, `input`, `screen capture`); `adb` keeps
+`pm clear`, `am start`, Logcat and heap dumps, and is the full fallback without the binary
+(#254). Measured 2026-12-29 (CLI 1.1): `layout` and `input` leave a helper that holds the device's only
+UiAutomation slot, so Maestro and mobile-mcp cannot start until it is force-stopped; `input text`
+replaces the field's text; a Compose `testTag` is visible to the CLI and Maestro only under
+`testTagsAsResourceId = true`, which a dialog window does not inherit. A lint/test failure is re-run with `--rerun-tasks --no-build-cache` before it may be called
 pre-existing, because cached outputs can carry another checkout's absolute paths
 (`rules/snippets/gradle-commands.md`).
 

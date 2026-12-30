@@ -100,6 +100,21 @@ composeRule.onNodeWithTag(TestTag.LoginTags.EMAIL).performTextInput("a@b.c")   /
 not preferred): each feature owns `object <Feature>TestTags` following the **identical grammar** — the
 string grammar is the real cross-cutting contract, the single object is the convenience.
 
+### Expose tags outside Compose — `testTagsAsResourceId`
+
+Compose UI Test reads tags directly. Maestro `id:` and the `android` CLI read the accessibility tree,
+where a tag appears only as a `resource-id`, and only below a node that opts in. Set it once per
+window, at the root:
+
+```kotlin
+@OptIn(ExperimentalComposeUiApi::class)
+Surface(Modifier.semantics { testTagsAsResourceId = true }) { AppContent() }
+```
+
+`Dialog`, `AlertDialog`, `ModalBottomSheet` and `Popup`-based menus open their own window and do not
+inherit the flag: set it again on their root `modifier`. If the project has a shared root or dialog
+wrapper, put it there rather than in each screen.
+
 ### Required vs exempt
 
 **MUST be tagged** — screen root (`<screen>.root`); every interactive component (`Button`,
