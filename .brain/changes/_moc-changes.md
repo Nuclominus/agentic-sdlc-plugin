@@ -4,6 +4,7 @@
 
 | Date | PR | Type | Roadmap | Note |
 |------|----|------|---------|------|
+| 2026-12-30 | #343 | `chore` | — | [[changes/2026-12-30-PR-343-stop-pinning-versions-of-external-plugins-and-skill-catalogs]] |
 | 2026-12-24 | #341 | `fix` | — | [[changes/2026-12-24-PR-341-count-replayed-dispatches-once-and-keep-the-overhead]] |
 | 2026-12-23 | #339 | `feat` | — | [[changes/2026-12-23-PR-339-price-runs-at-current-published-rates-move-tiers-to-5-6]] |
 | 2026-12-14 | #337 | `fix` | — | [[changes/2026-12-14-PR-337-make-harness-messages-match-what-the-harness-does]] |

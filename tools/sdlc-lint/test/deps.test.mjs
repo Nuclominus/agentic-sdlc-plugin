@@ -128,9 +128,9 @@ test("policies: block aborts and aggregates, warn flags and speaks, degrade flag
 test("the verbatim print is suppressed in headless mode and shaped in interactive mode", () => {
   const status = { superpowers: { status: "missing", missing_skills: ["thinking-deeply"], policy: "warn" } };
   assert.equal(renderPreflightPrint(status, { headless: true }), null);
-  const out = renderPreflightPrint(status, { versions: { superpowers: ">=1.0.0" } });
+  const out = renderPreflightPrint(status, { versions: { superpowers: "6.2.0" } });
   assert.match(out, /🔌 Dependency preflight:/);
-  assert.match(out, /superpowers \(>=1\.0\.0, policy=warn\): ⚠️ degraded/);
+  assert.match(out, /superpowers \(6\.2\.0, policy=warn\): ⚠️ degraded/);
   assert.match(out, /missing: thinking-deeply/);
   assert.equal(renderPreflightPrint({}), "🔌 Dependency preflight: no external dependencies declared.");
 });

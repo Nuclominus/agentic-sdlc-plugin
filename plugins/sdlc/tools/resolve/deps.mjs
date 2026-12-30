@@ -383,9 +383,6 @@ export function preflight({ configDir, projectRoot, installs, enabled, skills = 
   // The fast path is reported, never trusted: the full check is cheap in-process (it reads
   // directories, not eleven tool calls), so the stamp buys nothing worth a stale answer.
   const installedVersions = dependencyVersions(dependencies, installs ?? new Map(), env);
-  // The declared range when there is one (`>=1.0.0`); otherwise what is installed — a skill catalog
-  // declares no range, and "unknown" beside a version file that says 1.0.16406183 is a false blank.
-  const versions = Object.fromEntries(dependencies.map((d) => [d.name, d.version ?? installedVersions[d.name] ?? "unknown"]));
   const cached = force ? null : readStamp(configDir);
   const freshness = stampIsFresh(cached, installedVersions);
 
@@ -411,7 +408,7 @@ export function preflight({ configDir, projectRoot, installs, enabled, skills = 
     cache_stale_reason: freshness.reason,
     installed_versions: installedVersions,
     stamp_written: stampFile,
-    prints: [renderPreflightPrint(status, { headless, versions })].filter(Boolean),
+    prints: [renderPreflightPrint(status, { headless, versions: installedVersions })].filter(Boolean),
     ...enforcement,
   };
 }
