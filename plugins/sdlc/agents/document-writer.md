@@ -86,6 +86,8 @@ From then on (again not in docs repo mode), add each file you create or edit out
    ```
    If it exits non-zero, edit, comment on or create nothing: return `PR_URL` (the open PR's `url`, else
    `null`), `PUSH_REJECTED: <error>` and `FAILURE_REASON: code branch not pushed: <error>`.
+   If a hook blocks this command before it runs, do the same with `a hook blocked push-branch` as the
+   `<error>`. Never work around the block: no plain `git push`, no other form of the command.
 
    **`state` is `OPEN`** → update that PR, never create a second one:
    1. Write the template's sections for this run to `docs/plans/{task_slug}/05-section.md`, headings

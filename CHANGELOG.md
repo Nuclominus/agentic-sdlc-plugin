@@ -37,6 +37,8 @@ the documentation phase describe runs outside docs repo mode, which keeps its ow
   own list names. It prints every committed path and lists what it left.
 - The documentation phase never commits or pushes to a base branch, and never prints the output of a git hook or remote:
   a failure shows the step, the exit code and git's own push status.
+- The secret guard and the Android logging guard check the documentation phase's `run/cli.mjs
+  push-branch` as they check `git push`.
 - The pull request says when the security review did not run, instead of "no issues found".
 - The secret scan that development runs when `security` is skipped now prints only the matching word
   with file and line, never the whole line, and uses `grep` instead of `rg`.

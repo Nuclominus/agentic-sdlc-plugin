@@ -2601,6 +2601,12 @@ test("the orchestrator reports a rejected push outside docs repo mode", () => {
   assert.match(after, /final summary/);
 });
 
+test("a push a hook blocks is returned as rejected, never worked around", () => {
+  const steps = writerSteps();
+  const push = steps.slice(steps.indexOf("push-branch \"docs/plans"), steps.indexOf("**`state` is `OPEN`**"));
+  assert.match(push, /hook blocks this command[^]*`a hook blocked push-branch`[^]*Never work around/);
+});
+
 test("a missing gh is no lookup failure where the GitHub MCP tool can create the pull request", () => {
   const steps = writerSteps();
   const lookup = between(steps, "gh pr view --json state,url,body", "2. Write two files");

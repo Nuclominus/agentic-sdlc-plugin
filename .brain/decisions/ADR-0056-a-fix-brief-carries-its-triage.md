@@ -56,6 +56,9 @@ in [[planning/f2-small-fix-triage]].
     names, refuses base branches, and updates an open pull request instead of creating a second one.
 13. Output of hooks and remotes is never printed. A failure shows the step, the exit code and git's
     own recognised push status.
+14. The publish guards treat `run/cli.mjs push-branch` as a push (`pre-commit-guard.sh`,
+    `git-guard.sh`), in the repository its leading `cd` enters. A blocked command is returned as
+    `PUSH_REJECTED`; the phase never works around it.
 
 ## Rejected
 
@@ -99,6 +102,9 @@ Known limits:
 - With only the GitHub MCP tool, an
   existing pull request is not updated.
 - A misspelt recipe name in `scope_limits` is ignored silently, and `"*"` is not supported.
+- The publish guards see only the command text. A `cd` to a shell variable leaves the check in the
+  current directory, and a branch with neither an upstream nor a known `origin/HEAD` is not scanned, as
+  for a plain `git push`.
 - No pipeline run by a model has exercised the new instructions yet. The paid evaluation is owed.
 
 Still to come: `fix-batch`, dropping `debugging` for known causes, left-out fixes and proof ownership

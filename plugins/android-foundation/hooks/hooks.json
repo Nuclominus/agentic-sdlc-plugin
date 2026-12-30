@@ -33,7 +33,7 @@
           {
             "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/git-guard.sh\"",
-            "description": "Gate git commit/push and gh pr create on rules/logging.md (ADR-0020). Reports violations and blocks; never edits code."
+            "description": "Gate git commit/push, gh pr create and run/cli.mjs push-branch on rules/logging.md (ADR-0020). Reports violations and blocks; never edits code."
           }
         ]
       }
