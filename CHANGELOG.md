@@ -4,10 +4,49 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 ## [Unreleased]
 
+`sdlc` `3.9.1` → `3.10.0`, `android-foundation` `3.5.1` → `3.6.0`.
+
+### Added
+
+- **A brief can carry a triage, and the recipe is picked from it** (ADR-0056). An optional `triage`
+  block in the brief's frontmatter says whether this is a fix, how wide and how risky it is, and
+  whether the cause is known. One fix with a known cause runs `quick-fix`; a sensitive or wide one runs
+  the profile's full recipe; more than five fixes halt. Triage ranks above `active_workflow` and below
+  `--workflow=NAME`; `--no-auto-workflow` turns it off. A resumed run with triage keeps its recipe.
+- **Core recipe `quick-fix`**: development in one pass without plan approval, review, QA, then
+  security only when the finished change is over 5 files or 200 lines, touches a sensitive path, adds a
+  line with a secret word, or cannot be measured. `fix-batch` is reserved and not available yet.
+- Recipe fields `scope: {max_files, max_loc}`, `gate: {scope: true}` and `plan: false`.
+- `.sdlc/sdlc.local.yaml` keys `scope_limits` (limits per recipe) and `sensitive_paths` (extra
+  patterns). A foundation manifest may ship `sensitive_paths`; `android-foundation` adds the manifest,
+  the network security configuration, shrinker rules and keystores.
+- For recipes with a scope, the run checks its commits for secret words before the push. An unresolved
+  one asks; a headless run stops with nothing pushed.
+- `run/cli.mjs` commands `scope`, `leftovers`, `push-branch` and `pr-body`.
+
+### Changed
+
+These apply to existing recipes too; their phases and selection stay the same. The three items about
+the documentation phase describe runs outside docs repo mode, which keeps its own PR steps.
+
+- The documentation phase updates the branch's open pull request instead of trying to create a second
+  one: it adds or replaces this run's section and leaves the rest of the text as it was.
+- The documentation phase commits files the run left uncommitted, but only those a phase report or its
+  own list names. It prints every committed path and lists what it left.
+- The documentation phase never commits or pushes to a base branch, and never prints the output of a git hook or remote:
+  a failure shows the step, the exit code and git's own push status.
+- The pull request says when the security review did not run, instead of "no issues found".
+- The secret scan that development runs when `security` is skipped now prints only the matching word
+  with file and line, never the whole line, and uses `grep` instead of `rg`.
+- Prompts name the file that holds the requirements (`spec_file`): `_brief.md` when the recipe has no
+  business analyst, instead of a `01-business-analysis.md` that does not exist.
+
 ### Fixed
 
 - When a skip-rule dropped `security`, its secret-scan instruction replaced the development text that
   the foundation, its frameworks and `extra_phase_prompts` had supplied. The two are now joined.
+- Self-healing compares a one-pass development phase (`plan: false`) with the commit it started from,
+  so files that phase already committed count as its own.
 
 ## [4.8.0] — 2026-12-24
 
