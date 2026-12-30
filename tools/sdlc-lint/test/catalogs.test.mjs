@@ -167,6 +167,27 @@ test("render: the human section names roles, marks MANDATORY, and prints the fix
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("report: a needed skill absent from the local catalog earns the update command; an unneeded one does not", () => {
+  const dir = scratch();
+  try {
+    const { dep, env, skillRoots } = fixture(dir);
+    const roots = skillRoots.slice(0, 1);
+    skillDir(join(dir, "user-skills", "sec"), "sec v2");
+    const report = () => catalogReport({ dependencies: [dep], skillRoots: roots, env, which: () => "/bin/fakebin" })[0];
+
+    rmSync(join(dir, "home", "catalog", "media", "cam"), { recursive: true });
+    assert.deepEqual(report().removed_upstream, ["cam", "gone"]);
+    assert.deepEqual(report().remediation.update, [], "gated off or unassigned: no role here is waiting for it");
+
+    rmSync(join(dir, "home", "catalog", "security", "sec"), { recursive: true });
+    const r = report();
+    assert.deepEqual(r.stale, []);
+    assert.deepEqual(r.remediation.update, ["cat update --all"]);
+    assert.match(r.remediation.rematrix, /Update the catalog first/);
+    assert.match(renderCatalogReport([r]), /fix:\n {6}cat update --all/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("render: a clean catalog still names the commands that bring it to the latest", () => {
   const dir = scratch();
   try {

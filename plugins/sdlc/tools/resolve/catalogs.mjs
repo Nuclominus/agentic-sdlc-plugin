@@ -158,6 +158,9 @@ export function catalogReport({
     const installed = readVersionFile(dep.version_file, env) ?? installedVersions[dep.name] ?? null;
     const missing = s.missing_skills ?? [];
     const unavailable = s.unavailable_skills ?? missing;
+    // Absent from the local clone means either "outdated clone" or "retired upstream"; only an
+    // update tells them apart, so a skill this project needs always earns the update command.
+    const outdated = upstream !== null && used.some((id) => !(id in upstream));
 
     out.push({
       name: dep.name,
@@ -183,10 +186,10 @@ export function catalogReport({
         .map(([skill, c]) => ({ skill, roots: c.map((x) => x.dir) })),
       remediation: {
         install: missing.length ? (dep.install_command ?? []) : [],
-        update: stale.length ? (dep.update_command ?? []) : [],
+        update: stale.length || outdated ? (dep.update_command ?? []) : [],
         alt_install: missing.length ? (dep.alt_install_command ?? []) : [],
         rematrix: upstream && (Object.keys(upstream).some((id) => !known.has(id)) || [...known].some((id) => !(id in upstream)))
-          ? "The catalog and the matrix disagree on which skills exist — the plugin's maintainers re-triage the skill set; nothing to run locally."
+          ? "The catalog and the matrix disagree on which skills exist. Update the catalog first; if they still disagree, the plugin's maintainers re-triage the skill set."
           : null,
       },
     });

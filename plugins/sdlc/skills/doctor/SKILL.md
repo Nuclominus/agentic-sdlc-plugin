@@ -74,8 +74,9 @@ nothing. Doctor finds those, shows them, and rewrites/moves them **only after yo
      they do not follow a catalog update); `duplicate_roots[]` — the same bare id installed in more
      than one place, where the host may load either.
    - `unknown_to_matrix[]` / `removed_upstream[]` — catalog skills no role receives yet, and matrix
-     ids the catalog no longer ships. Informational: `remediation.rematrix` explains that the
-     plugin's maintainers re-triage; there is nothing for the user to run.
+     ids absent from the local catalog. The local catalog may simply be old: when this project needs
+     an absent skill, `remediation.update` is filled — print it. If they still disagree after an
+     update, the plugin's maintainers re-triage (`remediation.rematrix`).
    - `remediation.install` / `.update` / `.alt_install` — print these verbatim as the fix. Never run
      them: installing is the user's call.
 
