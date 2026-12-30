@@ -213,7 +213,9 @@ android screen capture --device <serial> -o screen.png   # only when the layout 
 `-r` keeps the installed build's data, so a downgrade without `pm clear` launches the older build on
 the newer schema and crashes for a reason the change under test did not cause.
 
-Act on elements by selector, never by coordinates read off a screenshot:
+Act on elements by selector, never by coordinates read off a screenshot. The `android-cli` skill still
+describes `adb shell input` with coordinates and `%s` for spaces: for input, this section wins, and
+`android input text` takes plain spaces.
 
 ```bash
 android input --device <serial> tap "id=login.submit" --wait=3000
@@ -229,7 +231,9 @@ android input --device <serial> key BACK
 - No match exits 1 with `no_matches`. `--wait=<ms>` waits for the element, so no `sleep` is needed.
 - Chain a known sequence into one Bash call, then read `layout` once to verify the result.
 - `layout` shows no `resource-id` for a tagged element → the app does not set `testTagsAsResourceId`.
-  Flag it to the development phase; until it is fixed, select by `text` or `desc`.
+  Flag it to the development phase; until it is fixed, `text` or `desc` may drive an
+  exploratory `android input` session only. Committed tests and Maestro flows wait for the fix; never
+  give them a text matcher.
 
 **One automation tool per device at a time.** `android layout` and `android input` leave a helper
 running on the device that holds Android's only UiAutomation slot, so a Maestro run started after

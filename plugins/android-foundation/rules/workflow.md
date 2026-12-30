@@ -74,7 +74,7 @@ available, say so rather than reporting an untested pass.
 
 **Driving a device.** When the `android` binary is on PATH, use it (the `android-cli` skill) for
 physical and virtual test devices. Selector syntax and the one-tool-per-device rule: the `android-e2e`
-skill § Driving a device.
+skill § Driving a device, which overrides the `android-cli` skill for input.
 
 - `android info` — SDK and device facts.
 - `android install --device <serial> --apks <apk> --install-options=-r,-d` — `-d` permits a

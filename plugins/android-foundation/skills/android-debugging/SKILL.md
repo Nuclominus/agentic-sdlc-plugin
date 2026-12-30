@@ -32,9 +32,9 @@ source).
 --apks <apk> --install-options=-r,-d` (`-d` permits a versionCode downgrade — follow it with
 `adb shell pm clear <applicationId>` before launching, or the newer build's data crashes the older
 one), `android run --device <serial> …`, `android layout --device <serial> --flat`,
-`android input --device <serial> tap|text|scroll|swipe|key …` (selectors: the `android-e2e` skill
-§ Driving a device), `android screen capture --device <serial> -o <file>`. Keep `adb` for
-`shell pm clear`, `shell am start`, Logcat (`-d -b crash` for the last crash) and heap dumps — the CLI
+`android input --device <serial> tap|text|scroll|swipe|key …` (the `android-e2e` skill
+§ Driving a device; for input it overrides the `android-cli` skill),
+`android screen capture --device <serial> -o <file>`. Keep `adb` for `shell pm clear`, `shell am start`, Logcat (`-d -b crash` for the last crash) and heap dumps — the CLI
 has no command for those. Without the `android` binary, or when its version has no `android input`,
 fall back to `adb install -r`, `adb shell am start`, `adb shell input` and `adb exec-out screencap -p`.
 

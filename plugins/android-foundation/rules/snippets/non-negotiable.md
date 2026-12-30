@@ -34,6 +34,7 @@ AST-level rules are documented but require Detekt custom rules to enforce automa
 | `android.util.Log.*` | the project's tagged logger (Kermit `taggedLogger()` if present) |
 | KAPT | KSP |
 | Non-decorative Compose component with no `testTag` | add a tag from `TestTag` (exempt: Divider/Spacer/guidelines/decorative Icon-Image) — cannot be regex-enforced |
+| New Compose window (activity root, dialog, sheet, popup) without `testTagsAsResourceId` | `Modifier.semantics { testTagsAsResourceId = true }` at its root — the `android-compose-ui` skill § Test tags |
 
 ## Test sources exemption
 
