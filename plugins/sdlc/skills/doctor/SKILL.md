@@ -80,6 +80,13 @@ nothing. Doctor finds those, shows them, and rewrites/moves them **only after yo
    - `remediation.install` / `.update` / `.alt_install` — print these verbatim as the fix. Never run
      them: installing is the user's call.
 
+2b. **Hook tools.** The same output carries `hook_tools[] = {name, status, path, error, working_path,
+   hooks, fix}` for `jq`, which the plugins' hooks use to read their input. `status` is `ok`,
+   `missing` or `broken` — `broken` means the file exists but cannot run, e.g. an Intel build on Apple
+   Silicon. Most hooks then **skip their check without a message**, so anything but `ok` goes into
+   "Heads-up" too: name the `hooks` affected and print `error` and `fix` verbatim. Never apply the
+   fix, and do not probe `jq` again in step 3b.
+
 3. **Locate active stack profiles.** Reuse the detection logic in `tools/resolve/manifests.mjs` +
    `detect.mjs` (`resolveStack`): glob `{PLUGIN_CACHE_ROOT}/**/manifest.yaml`, parse each, split by
    `kind`, evaluate `kind: foundation` detect rules against the current project. Identify the
@@ -248,6 +255,11 @@ Skill catalogs:
       android skills update --all
       (or: /plugin marketplace add android/skills && /plugin install android-skills@android-skills)
 
+Hook tools:
+  ⚠️ jq: /usr/local/bin/jq does not run — built for another CPU architecture
+     these hooks may skip their check without a message, or refuse to run: sdlc/pre-commit-guard.sh, …
+     fix: Remove /usr/local/bin/jq or put /usr/bin/jq earlier on PATH.
+
 Stack profiles:
   🎯 active: android (priority=300, from android-foundation/manifest.yaml)
   ➕ frameworks: retrofit (additive)
@@ -282,6 +294,7 @@ Cost baseline (docs/cost-baseline.md, last updated 2026-05-04, 22 runs):
 Heads-up:
   ❌ 1 blocking dependency missing — the pipeline would abort.
      Run the install commands above, then retry.
+  ⚠️ jq does not run — some guard hooks are off (see "Hook tools").
 ```
 
 If a section is absent (no baseline file, no missing deps, etc.) say so explicitly with one line —
@@ -335,6 +348,17 @@ never silently omit a section.
         "alt_install": ["/plugin marketplace add android/skills", "/plugin install android-skills@android-skills"],
         "rematrix": null
       }
+    }
+  ],
+  "hook_tools": [
+    {
+      "name": "jq",
+      "status": "broken",
+      "path": "/usr/local/bin/jq",
+      "error": "built for another CPU architecture",
+      "working_path": "/usr/bin/jq",
+      "hooks": ["sdlc/pre-commit-guard.sh"],
+      "fix": "Remove /usr/local/bin/jq or put /usr/bin/jq earlier on PATH."
     }
   ],
   "stack": {

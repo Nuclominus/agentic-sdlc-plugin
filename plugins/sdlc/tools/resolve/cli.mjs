@@ -18,6 +18,7 @@
 //   node ${CLAUDE_PLUGIN_ROOT}/tools/resolve/cli.mjs deps [--json] [--probe]
 //     invoked by /sdlc:doctor. The run's own dependency preflight, read-only (no stamp, no
 //     enforcement), plus the per-catalog report for `kind: skill-catalog` dependencies (ADR-0036).
+//     `--probe` also checks that the `jq` the hooks call can run.
 //
 // Paths resolve against the CONSUMER's project cwd; only the script itself is loaded from the
 // plugin root.
@@ -29,6 +30,7 @@
 import { resolvePlan, resolveExpertise, resolveDeps } from "./plan.mjs";
 import { digestEnvelope, digestFrom, blocksFrom } from "./digest.mjs";
 import { renderCatalogReport } from "./catalogs.mjs";
+import { renderHookTools } from "./hooktools.mjs";
 import { renderPreflightPrint } from "./deps.mjs";
 
 const argv = process.argv.slice(2);
@@ -140,6 +142,7 @@ if (cmd === "deps") {
     console.log(renderPreflightPrint(r.deps_preflight, { versions: r.installed_versions }));
     console.log("");
     console.log(renderCatalogReport(r.skill_catalogs));
+    if (r.hook_tools) console.log(`\n${renderHookTools(r.hook_tools)}`);
     if (r.would_abort_pipeline) console.log("\n❌ A blocking dependency is missing — a pipeline run would abort.");
   }
   // Diagnosis, not a gate: a missing dependency is data (exit 0). Only "could not diagnose" fails.
