@@ -4,10 +4,17 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 ## [Unreleased]
 
-`android-foundation` `3.5.1` → `3.5.2` (patch: device-driving and test-tag guidance).
+`sdlc` `3.9.1` → `3.9.2`, `android-foundation` `3.5.1` → `3.5.2`.
 
 ### Changed
 
+- **External plugins and skill catalogs carry no version** (ADR-0055). The Android skill matrix no
+  longer records the catalog version it was triaged against, and the superpowers entries drop their
+  version range, which was printed but never enforced. Installs follow the latest release.
+- `/sdlc:doctor` shows the installed catalog version and the commands that bring it to the latest,
+  instead of comparing it with the matrix. In its JSON, `skill_catalogs[].version` is now a string
+  and `latest` is new.
+- The dependency preflight prints the installed version of every plugin.
 - **Device work uses `android input`** instead of `adb shell input` when the `android` CLI supports
   it. The `android-e2e` skill documents selectors, waiting and exact matching; `adb shell input`
   stays as the fallback.

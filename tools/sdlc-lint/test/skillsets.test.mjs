@@ -15,7 +15,7 @@ import {
 
 const SET = [
   "set: cat",
-  "source: { homepage: h, catalog_version: '1', synced_at: '2026-09-28' }",
+  "source: { homepage: h, synced_at: '2026-09-28' }",
   "categories:",
   "  sec: { label: S, upstream: [security], roles: [security-analyst, developer] }",
   "  ui: { label: U, upstream: [ui], roles: [developer] }",

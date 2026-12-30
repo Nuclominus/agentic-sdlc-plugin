@@ -6,9 +6,9 @@
 // to do the part that needs judgement — deciding which role a new skill belongs to.
 //
 //   diff     what moved upstream since the matrix was synced: added, removed and relocated skills,
-//            skills whose `last-updated` changed, and the catalog version. Read-only.
+//            and skills whose `last-updated` changed. Read-only.
 //   refresh  write the mechanical part back IN PLACE, preserving comments and layout (yaml Document
-//            API): `source.catalog_version` / `synced_at`, every `upstream_path` / `upstream_updated`.
+//            API): `source.synced_at`, every `upstream_path` / `upstream_updated`.
 //            A new skill is appended with `unassigned: "TRIAGE — …"`, which `sdlc-lint skill-sets`
 //            rejects — so the sync cannot merge until someone has decided who gets it. A skill gone
 //            upstream is reported, never deleted: removing a row changes what roles are told, and
@@ -18,11 +18,11 @@
 //
 // The catalog is any directory laid out like `android/skills`: `.claude-plugin/marketplace.json`
 // listing skill paths (falling back to a walk for SKILL.md), each SKILL.md carrying `description`
-// and `metadata.last-updated`, and optionally a `version` file (the Android CLI's clone writes one;
-// a git checkout does not — pass `--version` then). Nothing here runs the `android` binary.
+// and `metadata.last-updated`. Only content is compared, never a catalog version (ADR-0055).
+// Nothing here runs the `android` binary.
 //
 // Usage: node tools/sdlc-lint/scripts/skill-sets.mjs <diff|refresh|render>
-//          [--set <file>] [--catalog <dir>] [--version <v>] [--today YYYY-MM-DD] [--json] [--exit-code]
+//          [--set <file>] [--catalog <dir>] [--today YYYY-MM-DD] [--json] [--exit-code]
 
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
@@ -55,11 +55,11 @@ function walkSkillDirs(root, rel = "", depth = 0, out = []) {
 }
 
 /**
- * Read a catalog directory: `{ version, skills: { id: { upstream_path, updated, description } } }`.
+ * Read a catalog directory: `{ collisions, skills: { id: { upstream_path, updated, description } } }`.
  * Throws only when the directory holds no skills at all — an empty catalog must never be read as
  * "every skill was removed upstream".
  */
-export function readCatalog(dir, { version = null } = {}) {
+export function readCatalog(dir) {
   let paths = null;
   try {
     const mk = JSON.parse(readFileSync(join(dir, ".claude-plugin", "marketplace.json"), "utf8"));
@@ -85,10 +85,8 @@ export function readCatalog(dir, { version = null } = {}) {
     };
   }
   if (Object.keys(skills).length === 0) throw new Error(`${dir} holds no skills (no marketplace.json entries, no SKILL.md)`);
-  let v = version;
-  if (v == null) { try { v = readFileSync(join(dir, "version"), "utf8").trim() || null; } catch { v = null; } }
   const collisions = [...seen].filter(([, ps]) => ps.length > 1).map(([id, ps]) => ({ id, paths: ps }));
-  return { version: v, skills, collisions };
+  return { skills, collisions };
 }
 
 /** What differs between a parsed matrix and a catalog. Pure. */
@@ -111,16 +109,9 @@ export function diffCatalog(doc, catalog) {
     (hasRoles ? removed : retired).push(id);
   }
   const collisions = catalog.collisions ?? [];
-  const matrix = doc?.source?.catalog_version != null ? String(doc.source.catalog_version) : null;
   return {
-    catalog_version: {
-      matrix, catalog: catalog.version, changed: Boolean(catalog.version && matrix !== catalog.version),
-      // A checkout carries no version file: the version cannot be compared, only content can.
-      unknown: catalog.version == null,
-    },
     added, removed: removed.sort(), retired: retired.sort(), moved, updated, collisions,
-    in_sync: added.length + removed.length + moved.length + updated.length + collisions.length === 0
-      && !(catalog.version && matrix !== catalog.version),
+    in_sync: added.length + removed.length + moved.length + updated.length + collisions.length === 0,
   };
 }
 
@@ -155,22 +146,17 @@ function entryRange(lines, id) {
  * LINE edits, not a re-serialisation: the file is hand-formatted (flow maps with inner padding,
  * aligned comments), and every YAML emitter normalises some of that — a refresh that restyles 40
  * lines to change four would bury the four. Only the lines this script owns are touched —
- * `source.catalog_version`, `source.synced_at`, each entry's `upstream_path` / `upstream_updated`
- * — and new entries are appended at the end. A no-op refresh returns the input unchanged.
+ * `source.synced_at`, each entry's `upstream_path` / `upstream_updated` — and new entries are
+ * appended at the end. A no-op refresh returns the input unchanged.
  */
 export function applyRefresh(text, catalog, { today }) {
   const plain = YAML.parse(text);
   const diff = diffCatalog(plain, catalog);
   if (diff.in_sync) return { text, diff };
-  // Refuse rather than write something half-true. Without a version, `synced_at` would move while
-  // `catalog_version` still names the old release — a matrix claiming a sync it cannot identify.
-  // With a collision, whichever path won the map would be written as the skill's home.
+  // Refuse on a collision: whichever path won the map would be written as the skill's home.
   if (diff.collisions.length) {
     throw new Error(`upstream ships more than one skill under the same id — ${diff.collisions.map((c) => `${c.id}: ${c.paths.join(", ")}`).join("; ")}. `
-      + "They install to one directory, so resolve it upstream (or pin a catalog without the clash) before refreshing.");
-  }
-  if (!catalog.version) {
-    throw new Error("the catalog has no version (no `version` file) — pass --version <v> so catalog_version moves with synced_at");
+      + "They install to one directory, so resolve it upstream before refreshing.");
   }
 
   const lines = text.split("\n");
@@ -178,7 +164,6 @@ export function applyRefresh(text, catalog, { today }) {
     const i = lines.findIndex((l) => new RegExp(`^  ${key}:`).test(l));
     if (i >= 0) lines[i] = `  ${key}: ${q(value)}`;
   };
-  if (catalog.version) setSource("catalog_version", catalog.version);
   setSource("synced_at", today);
 
   for (const m of diff.moved) {
@@ -197,7 +182,6 @@ export function applyRefresh(text, catalog, { today }) {
   }
 
   if (diff.added.length) {
-    const tag = catalog.version ? `new in ${catalog.version}` : `new at sync ${today}`;
     while (lines.length && lines[lines.length - 1] === "") lines.pop();
     lines.push(`  # ---- TRIAGE (sync ${today}) — assign roles within the category guard, or give a real reason ----`);
     for (const a of diff.added) {
@@ -207,7 +191,7 @@ export function applyRefresh(text, catalog, { today }) {
         : `no category claims upstream '${g.top}' — add one or extend an upstream list`;
       lines.push(`  - id: ${a.id}`, `    upstream_path: ${a.upstream_path}`);
       if (a.updated) lines.push(`    upstream_updated: ${q(a.updated)}`);
-      lines.push(`    category: ${g.category}`, `    summary: ${q(summarize(a.description))}`, `    unassigned: ${q(`TRIAGE — ${tag}; ${note}`)}`);
+      lines.push(`    category: ${g.category}`, `    summary: ${q(summarize(a.description))}`, `    unassigned: ${q(`TRIAGE — new at sync ${today}; ${note}`)}`);
     }
     lines.push("");
   }
@@ -215,8 +199,7 @@ export function applyRefresh(text, catalog, { today }) {
 }
 
 function renderDiff(d, setFile) {
-  const out = [`${setFile}: catalog ${d.catalog_version.catalog ?? "(unknown version)"} vs matrix ${d.catalog_version.matrix ?? "?"}`];
-  if (d.catalog_version.unknown) out.push("  ⚠️ catalog version unknown (no `version` file) — pass --version; refresh refuses without one");
+  const out = [`${setFile}: matrix vs catalog`];
   for (const c of d.collisions) out.push(`  ✗ ${c.id}  shipped at ${c.paths.join(" AND ")} — one install directory; refresh refuses until upstream resolves it`);
   for (const id of d.retired ?? []) out.push(`  · ${id}  gone upstream, kept unassigned — settled, not drift`);
   if (d.in_sync) { out.push("  in sync — nothing to do"); return out.join("\n"); }
@@ -237,13 +220,13 @@ function main(argv) {
     return res.every((r) => r.ok) ? 0 : 1;
   }
   if (cmd !== "diff" && cmd !== "refresh") {
-    console.error("usage: skill-sets.mjs <diff|refresh|render> [--set <file>] [--catalog <dir>] [--version <v>] [--today YYYY-MM-DD] [--json] [--exit-code]");
+    console.error("usage: skill-sets.mjs <diff|refresh|render> [--set <file>] [--catalog <dir>] [--today YYYY-MM-DD] [--json] [--exit-code]");
     return 2;
   }
   const setFile = opt("--set") ?? DEFAULT_SET;
   const catalogDir = resolve(opt("--catalog") ?? join(process.env.HOME ?? "", ".android", "cli", "skills"));
   let catalog;
-  try { catalog = readCatalog(catalogDir, { version: opt("--version") }); }
+  try { catalog = readCatalog(catalogDir); }
   catch (e) { console.error(`✗ ${e.message}`); return 1; }
   const text = readFileSync(join(root, setFile), "utf8");
 

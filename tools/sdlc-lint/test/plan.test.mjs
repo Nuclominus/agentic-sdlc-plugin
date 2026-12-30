@@ -1601,7 +1601,7 @@ test("resolveDeps: the run's own preflight, read-only — no stamp — with the 
     appendFileSync(join(w.plug, "manifest.yaml"), "skill_sets:\n  - file: skill-sets/cat.yaml\n");
     write(join(w.plug, "skill-sets", "cat.yaml"), [
       "set: cat",
-      "source: { homepage: h, catalog_version: '2.0', synced_at: '2026-09-28' }",
+      "source: { homepage: h, synced_at: '2026-09-28' }",
       "categories: {}",
       "skills:",
       "  - { id: sec, upstream_path: s/sec, category: c, summary: s, roles: { developer: { policy: mandatory, when: before editing } } }",
@@ -1631,7 +1631,7 @@ test("resolveSkillScope audits against the stack the RUN used, not today's detec
     appendFileSync(join(w.plug, "manifest.yaml"), "skill_sets:\n  - file: skill-sets/cat.yaml\n");
     write(join(w.plug, "skill-sets", "cat.yaml"), [
       "set: cat",
-      "source: { homepage: h, catalog_version: '2.0', synced_at: '2026-09-28' }",
+      "source: { homepage: h, synced_at: '2026-09-28' }",
       "categories: {}",
       "skills:",
       "  - { id: sec, upstream_path: s/sec, category: c, summary: s, roles: { developer: { when: w } } }",

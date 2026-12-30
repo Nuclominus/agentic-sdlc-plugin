@@ -1,5 +1,5 @@
 // ADR-0036 — the doctor's catalog report (resolve/catalogs.mjs): role impact of a missing skill,
-// drift against the matrix, stale installed copies, duplicates, untriaged upstream skills, and the
+// the latest-version commands, stale installed copies, duplicates, untriaged upstream skills, and the
 // remediation each finding calls for. Read-only by construction: nothing here writes.
 
 import { test } from "node:test";
@@ -11,7 +11,7 @@ import { catalogReport, catalogSkills, skillDirHash, renderCatalogReport } from 
 
 const SET = [
   "set: cat",
-  "source: { homepage: h, catalog_version: '1.0.1', synced_at: '2026-09-28' }",
+  "source: { homepage: h, synced_at: '2026-09-28' }",
   "categories: {}",
   "skills:",
   "  - { id: sec, upstream_path: security/sec, category: c, summary: s, roles: { security-analyst: { policy: mandatory, when: w } } }",
@@ -101,14 +101,14 @@ test("report: missing skills name the roles they cost; gated-off skills are not 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("report: stale copies, duplicates, untriaged and retired upstream skills, drift → update command", () => {
+test("report: stale copies, duplicates, untriaged and retired upstream skills, stale → update command", () => {
   const dir = scratch();
   try {
     const { dep, env, skillRoots } = fixture(dir, { version: "1.0.2" });
     const [r] = catalogReport({ dependencies: [dep], status: {}, skillRoots, env, which: () => "/bin/fakebin" });
 
     assert.equal(r.status, "available");
-    assert.deepEqual(r.version, { installed: "1.0.2", matrix: "1.0.1", drift: true });
+    assert.equal(r.version, "1.0.2");
     assert.deepEqual(r.stale.map((x) => [x.skill, x.installed_at]), [
       ["sec", join(dir, "user-skills", "sec")],
       ["cli", join(dir, "other-plugin-skills", "cli")],
@@ -146,7 +146,7 @@ test("report: no catalog clone → nothing to compare, and nothing invented", ()
     const [r] = catalogReport({ dependencies: [dep, { name: "plain", policy: "warn" }], skillRoots, env: { HOME: join(dir, "elsewhere") }, which: () => null });
     assert.equal(r.catalog_present, false);
     assert.deepEqual([r.stale, r.unknown_to_matrix, r.removed_upstream], [[], [], []]);
-    assert.equal(r.version.drift, false, "an unknown installed version is not drift");
+    assert.equal(r.version, null, "an unknown installed version is not invented");
     assert.equal(readdirSync(dir).includes("elsewhere"), false, "the report creates nothing");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -162,7 +162,40 @@ test("render: the human section names roles, marks MANDATORY, and prints the fix
     assert.match(text, /tool fakebin: ❌ not on PATH/);
     assert.match(text, /gated off here: cam/);
     assert.match(text, /fix:\n {6}cat add --all/);
+    assert.doesNotMatch(text, /triaged against|update to latest/, "a stale copy already prints the update command");
     assert.equal(renderCatalogReport([]), "Skill catalogs: none declared by the installed plugins.");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("report: a needed skill absent from the local catalog earns the update command; an unneeded one does not", () => {
+  const dir = scratch();
+  try {
+    const { dep, env, skillRoots } = fixture(dir);
+    const roots = skillRoots.slice(0, 1);
+    skillDir(join(dir, "user-skills", "sec"), "sec v2");
+    const report = () => catalogReport({ dependencies: [dep], skillRoots: roots, env, which: () => "/bin/fakebin" })[0];
+
+    rmSync(join(dir, "home", "catalog", "media", "cam"), { recursive: true });
+    assert.deepEqual(report().removed_upstream, ["cam", "gone"]);
+    assert.deepEqual(report().remediation.update, [], "gated off or unassigned: no role here is waiting for it");
+
+    rmSync(join(dir, "home", "catalog", "security", "sec"), { recursive: true });
+    const r = report();
+    assert.deepEqual(r.stale, []);
+    assert.deepEqual(r.remediation.update, ["cat update --all"]);
+    assert.match(r.remediation.rematrix, /Update the catalog first/);
+    assert.match(renderCatalogReport([r]), /fix:\n {6}cat update --all/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("render: a clean catalog still names the commands that bring it to the latest", () => {
+  const dir = scratch();
+  try {
+    const { dep, env, skillRoots } = fixture(dir);
+    skillDir(join(dir, "user-skills", "sec"), "sec v2");
+    const [r] = catalogReport({ dependencies: [dep], skillRoots: skillRoots.slice(0, 1), env, which: () => "/bin/fakebin" });
+    assert.deepEqual(r.remediation.update, [], "nothing stale → not a fix");
+    assert.match(renderCatalogReport([r]), /update to latest: cat update --all/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
