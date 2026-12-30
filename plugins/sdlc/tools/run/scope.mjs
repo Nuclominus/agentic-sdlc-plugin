@@ -227,7 +227,7 @@ function classify(entries, runDir) {
  * scope check count too. `problems` names history that could not be read; without one, all of it was.
  */
 export function secretHistory({ checkpointDir, cwd = process.cwd() }) {
-  const failed = (why, head = null) => ({ entries: [], problems: [why], head });
+  const failed = (why, head = null) => ({ entries: [], problems: [why], problem_keys: [head && `${head} ${why}`], head });
   const { known, broken, state } = readState(checkpointDir);
   if (!known || broken) return failed("commits not scanned — the scope record of this run is missing or unreadable");
   const now = attempt("snapshot the working tree", () => currentState(cwd));
@@ -244,7 +244,7 @@ export function secretHistory({ checkpointDir, cwd = process.cwd() }) {
     () => scanPush(now.value, { startHead: state.start_head, startTree: state.start_tree, seen }, new RegExp(SECRET_WORDS, "i")));
   if (scan.failed) return failed(scan.failed, head);
   const { matches, unread } = scan.value;
-  return { entries: classify(matchCommits(matches), dirname(checkpointDir)), problems: unread, head };
+  return { entries: classify(matchCommits(matches), dirname(checkpointDir)), problems: unread.map((u) => u.why), problem_keys: unread.map((u) => u.key), head };
 }
 
 /**
@@ -257,10 +257,10 @@ export function checkPush({ checkpointDir, cwd = process.cwd(), headless = false
   const file = join(checkpointDir, SCOPE_FILE);
   // An earlier question must not stay answerable when this check stops before saving its own.
   if (saved && state.push) writeState(checkpointDir, { ...state, push: { approved: state.push.approved } });
-  const { entries, problems, head } = secretHistory({ checkpointDir, cwd });
+  const { entries, problems, problem_keys } = secretHistory({ checkpointDir, cwd });
   const open = entries.filter((e) => e.state !== "harmless");
-  // An approval covers one exact entry in one state, or a problem at one HEAD; without a HEAD, nothing.
-  const pending = [...open.map((e) => `${e.state} ${e.commit} ${e.at}`), ...problems.map((why) => head && `${head} ${why}`)];
+  // An approval covers one exact entry in one state, or one unread content; a failed scan only at its HEAD.
+  const pending = [...open.map((e) => `${e.state} ${e.commit} ${e.at}`), ...problem_keys];
   const approved = Array.isArray(state.push?.approved) ? state.push.approved : [];
   const agreed = pending.every((key) => key !== null && approved.includes(key));
   const push = agreed ? "clear" : headless ? "stop" : "ask";

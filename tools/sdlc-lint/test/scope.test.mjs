@@ -1274,7 +1274,7 @@ for (const [how, change] of [
   });
 }
 
-scenario("approving unread history holds for that HEAD only", {}, (w) => {
+scenario("approving unread history holds for that content, not for new unread content", {}, (w) => {
   w.start();
   w.write("one.bin", PNG);
   commit(w, "add", "one.bin");
@@ -1287,7 +1287,10 @@ scenario("approving unread history holds for that HEAD only", {}, (w) => {
   assert.equal(pushJson(w, [], { SDLC_NONINTERACTIVE: "1" }).push, "clear");
   small(w);
   commit(w, "more", "a.txt");
-  assert.equal(pushJson(w).push, "ask");
+  assert.equal(pushJson(w).push, "clear", "an unrelated commit keeps the approval");
+  w.write("one.bin", Buffer.concat([PNG, Buffer.from([1])]));
+  commit(w, "again", "one.bin");
+  assert.equal(pushJson(w).push, "ask", "the same path with other content is a new question");
 });
 
 scenario("a HEAD that does not resolve is never approved", {}, (w) => {

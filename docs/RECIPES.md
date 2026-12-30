@@ -164,7 +164,9 @@ In every recipe with a `documentation` phase, that phase commits files the run l
 the branch and creates or updates the pull request. It commits only files that a phase report names or
 that it edited itself. If you changed one of those files too, your edit is committed with it. The
 `COMMITTED` and `LEFT_UNCOMMITTED` lines, printed after the phase and in the final summary, list what
-was committed and what was left. It never pushes to a base branch. Docs repo mode has
+was committed and what was left. It never pushes to a base branch: the
+remote's default, your `base_branch`, the open pull request's base, or `main`, `master`, `develop` and
+`trunk`. Docs repo mode has
 [its own steps](CONFIGURATION.md#docs-repository-and-worktrees).
 
 ## Automatic workflow selection

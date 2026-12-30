@@ -33,14 +33,17 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 These apply to existing recipes too; their phases and selection stay the same. The three items about
 the documentation phase describe runs outside docs repo mode, which keeps its own PR steps.
 
-- With the GitHub MCP tool available, a logged-out `gh` no longer stops the documentation phase; it is
-  treated like a missing one.
+- A logged-out `gh` no longer stops the documentation phase; it is treated like a missing one. With no
+  tool that can create the pull request, or a remote that is not on GitHub, the phase commits, pushes and
+  returns the description for a manual pull request.
 - The documentation phase updates the branch's open pull request instead of trying to create a second
   one: it adds or replaces this run's section, leaves the rest of the text as it was, and posts one
   comment per run with that run's summary.
 - The documentation phase commits files the run left uncommitted, but only those a phase report or its
   own list names. It prints every committed path and lists what it left.
-- The documentation phase never commits or pushes to a base branch, and never prints the output of a git hook or remote:
+- The documentation phase never commits or pushes to a base branch: the default branch of the remote,
+  the configured `base_branch`, the base of the open pull request, or `main`, `master`, `develop` and
+  `trunk`. A fork's own branch may still be pushed for its open pull request. It never prints the output of a git hook or remote:
   a failure shows the step, the exit code and git's own push status.
 - The documentation phase scans every commit it is about to push for keys, with the patterns of the
   secret guard. It asks the push target itself which commits it already has, at every push address; an

@@ -322,7 +322,8 @@ export function scanVersions({ repo, before, after }, versions, pattern) {
   return { matches, offDisk: matches.filter((m) => !onDiskNow(m)) };
 }
 
-// Every path whose content, as a commit of the run wrote it, the word scan cannot read, each with its reason.
+// Every path whose content, as a commit of the run wrote it, the word scan cannot read, each with its reason
+// and a `key` that also names the content.
 // `rule` is a git attributes file that changed: today's rules may not be the ones this content was written under.
 function unreadInCommits(root, entries, rule = null) {
   const files = entries.filter((e) => e.mode !== GITLINK);
@@ -335,7 +336,12 @@ function unreadInCommits(root, entries, rule = null) {
     if (filtered.has(path)) return "a commit of this run holds content behind a git filter";
     return nul.has(path) ? "a commit of this run holds binary content" : null;
   };
-  return [...new Set(entries.filter(why).map((e) => `${why(e)}: ${e.path}`))].sort();
+  const oids = new Map();
+  for (const e of entries.filter(why)) {
+    const text = `${why(e)}: ${e.path}`;
+    oids.set(text, new Set([...oids.get(text) ?? [], e.oid]));
+  }
+  return [...oids].map(([text, ids]) => ({ why: text, key: `${text} ${[...ids].sort().join(" ")}` })).sort((a, b) => (a.why < b.why ? -1 : 1));
 }
 
 function readCommits({ root, pathspec }, startHead, pattern) {
@@ -363,7 +369,7 @@ export function scanCommits({ repo, before, after }, startHead, pattern, reporte
   const written = entries.filter((e) => wrote(e) && old.get(e.path) !== e.oid);
   // Filters are looked up with today's attributes, which say nothing about content written under other ones.
   const attributes = entries.find((e) => isAttributes(e.path));
-  const unread = attributes ? `a commit of this run changed git attributes: ${attributes.path}` : unreadInCommits(root, written)[0] ?? null;
+  const unread = attributes ? `a commit of this run changed git attributes: ${attributes.path}` : unreadInCommits(root, written)[0]?.why ?? null;
   const wasThere = lineLookup(root, old, found);
   const ours = found.filter((m) => !wasThere(m));
   if (!ours.length) return { ...none, unread };

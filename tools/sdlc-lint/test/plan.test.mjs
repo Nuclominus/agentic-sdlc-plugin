@@ -2655,14 +2655,16 @@ test("a push a hook blocks is returned as rejected, never worked around", () => 
   assert.match(push, /hook blocks this command[^]*`a hook blocked push-branch`[^]*Never work around/);
 });
 
-test("a missing gh is no lookup failure where the GitHub MCP tool can create the pull request", () => {
+test("a project gh cannot serve still gets its commit and push, and the description for a manual pull request", () => {
   const steps = writerSteps();
   const lookup = between(steps, "gh pr view --json state,url,body", "2. Write two files");
-  assert.match(lookup, /`gh` is not installed[^]*`mcp__github__create_pull_request` is available[^]*go on as if there is no PR/);
-  assert.match(lookup, /logged out \(exit code 4[^]*`gh auth login`[^]*`mcp__github__create_pull_request` is available/);
+  const flat = lookup.replace(/\s+/g, " ");
+  assert.match(flat, /Go on as if there is no PR also when `gh` is not installed[^]*logged out \(exit code 4[^]*`gh auth login`/);
+  assert.match(flat, /no git remote points to a known GitHub host: in step 3 neither `gh` nor the GitHub MCP/);
   assert.match(lookup, /any other failure[^]*stop here/i);
   assert.ok(lookup.indexOf("not installed") < lookup.search(/any other failure/i));
   const create = steps.slice(steps.indexOf("**Otherwise**"));
+  assert.match(create, /neither is available: return the "PR creation failed" form[^]*the branch is pushed/);
   assert.match(create, /refuses because an open PR for the branch exists, do not retry[^]*`PR_URL`[^]*the "PR creation failed" form/);
   assert.ok(steps.indexOf("push-branch") < steps.indexOf("**Otherwise**"), "the push, and the check before it, come first either way");
   assert.match(agentText("document-writer"), /^tools: \[.*mcp__github__create_pull_request/m);

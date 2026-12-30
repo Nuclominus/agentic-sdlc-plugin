@@ -64,7 +64,7 @@ scan_push() {  # $1 = commit, $2 = empty work directory, stdin = known commits
     IFS= read -r -d '' path || return 3
     parents=${record%%[!:]*}
     [ -n "$parents" ] || return 3
-    part=(${record#"$parents"})
+    read -r -a part <<<"${record#"$parents"}" || return 3
     [ "${#part[@]}" -eq $((2 * ${#parents} + 3)) ] || return 3
     case "${part[${#parents}]}" in 160000 | 000000) continue ;; esac
     oid=${part[2 * ${#parents} + 1]}

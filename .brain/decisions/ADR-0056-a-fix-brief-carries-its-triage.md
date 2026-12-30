@@ -54,16 +54,19 @@ in [[planning/f2-small-fix-triage]].
     `scope --push` runs before `documentation`, and the phase repeats it after its last commit. An
     unresolved entry, or history that could not be read, asks the user; a headless run stops.
 11. Agents never rewrite history. The developer may classify an entry as `harmless` or `real`; only
-    `harmless` or the user's approval clears it.
+    `harmless` or the user's approval clears it. An approval of unreadable content holds for exactly
+    that content, so the phase's own later commit does not ask again.
 12. Outside docs repo mode, the git work of the documentation phase is code, not prose (`run/publish.mjs`: `leftovers`,
     `push-branch`, `pr-body`). It commits only files that a phase report or the phase's own list
-    names, refuses base branches, and updates an open pull request instead of creating a second one.
+    names, refuses base branches (the default of
+    the remote, the configured `base_branch`, the open pull request's base and the usual names), and updates an open pull request instead of creating a second one.
 13. Output of hooks and remotes is never printed. A failure shows the step, the exit code and git's
     own recognised push status.
 14. `push-branch` runs the secret guard itself, right before `git push`: `pre-commit-guard.sh --push`
     reads every file version added or changed by the commits the target does not have yet, renames
     included. The target itself says what it has: `git ls-remote` for every push address, never local
-    tracking refs or remote names. An empty target gets the whole history scanned. It fails closed: a
+    tracking refs or remote names. The branch is resolved to a commit id once, and that id is scanned
+    and pushed. Tied `pushInsteadOf` rules or a `vcs` setting stop the push. An empty target gets the whole history scanned. It fails closed: a
     target that cannot be asked, a match, a missing script or any unexpected exit stops the push. The
     patterns stay in the script. A hook sees only the command text, and the text does not tell which
     repository, commits or base are published.
@@ -113,7 +116,9 @@ Known limits:
 - Docs repo mode does not use the commands of decision 12. It commits the docs worktree with
   `git add -A`, runs a plain `git push` and regenerates the whole pull request text. There the output
   rule and the base-branch rule are instructions only. The push check of decision 10 still applies.
-- With only the GitHub MCP tool (`gh` missing or logged out), an existing pull request is not updated.
+- Without a working `gh`, an existing pull request is not updated.
+- A `receivepack` setting that wraps another repository is not noticed: the asked repository then
+  differs from the one written to.
 - The scope check needs git 2.31. With an older git security always runs and the push check asks.
 - A misspelt recipe name in `scope_limits` is ignored silently, and `"*"` is not supported.
 - The secret guard of `push-branch` also stops on a key that a later commit of the branch removed. Only

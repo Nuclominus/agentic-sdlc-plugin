@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { TREE_ID, runIdentity } from "./loop.mjs";
 import { scopeBaseline } from "./scope.mjs";
 import { tooOld, unattendedEnv } from "../land/git.mjs";
+import { parseYaml } from "../resolve/yaml.mjs";
 
 export const LEFTOVERS_FILE = "_leftovers.json";
 const OWN_FILE = "05-own.txt";
@@ -32,8 +33,8 @@ const PUSH_REASONS = new Set(["non-fast-forward", "fetch first", "needs force", 
   "proc-receive failed to report status", "failed to update ref", "failed to update refs", "transaction failed to start", "unpacker error", "bad pack",
   "missing necessary objects", "branch is currently checked out", "deny updating a hidden ref", "funny refname"]);
 
-function pushStatus(printed, branch, target) {
-  const [, word, , , reason] = printed.map((l) => PUSH_STATUS.exec(l)).findLast((m) => m?.[2] === branch && m[3] === target) ?? [];
+function pushStatus(printed, id, branch, target) {
+  const [, word, , , reason] = printed.map((l) => PUSH_STATUS.exec(l)).findLast((m) => m?.[2] === id && m[3] === target) ?? [];
   return word && `! [${word}] ${branch} -> ${target} (${PUSH_REASONS.has(reason) ? reason : "reason not shown"})`;
 }
 function failure(step, r, { cause, status, command } = {}) {
@@ -162,12 +163,11 @@ const pushUrls = (root, remote) => (line(root, ["remote", "get-url", "--push", "
 function defaultBranches(root, remote) {
   const prefix = `refs/remotes/${remote}/`;
   const local = line(root, ["symbolic-ref", "--quiet", `${prefix}HEAD`]);
-  const asked = pushUrls(root, remote).map((url) => {
-    const r = spawnSync("git", ["ls-remote", "--symref", "--", url, "HEAD"],
-      { cwd: root, encoding: "utf8", timeout: 20000, env: { ...process.env, ...unattendedEnv(root) } });
-    return r.status === 0 ? /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(r.stdout ?? "")?.[1] ?? null : null;
+  const asked = pushAddresses(root, remote).map((address) => {
+    const r = lsRemote(root, remote, address, ["--symref"], ["HEAD"]);
+    return r?.code === 0 ? /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(r.out)?.[1] ?? null : null;
   });
-  return { names: [local?.startsWith(prefix) ? local.slice(prefix.length) : null, ...asked].filter(Boolean), known: asked.every(Boolean) };
+  return { names: [local?.startsWith(prefix) ? local.slice(prefix.length) : null, ...asked].filter(Boolean), known: asked.length > 0 && asked.every(Boolean) };
 }
 
 /** `host/owner/name` in lower case, or null for an address that proves nothing, such as a local path. */
@@ -188,16 +188,25 @@ function onAFork(root, remote, target, pr) {
   return Boolean(base) && urls.every((id) => id && name(id) !== name(base));
 }
 
+function configuredBase(cwd) {
+  let text;
+  try { text = readFileSync(join(cwd, ".sdlc", "sdlc.local.yaml"), "utf8"); } catch { return null; }
+  try {
+    const base = parseYaml(text)?.base_branch;
+    return typeof base === "string" && base ? base : null;
+  } catch { throw new Error(".sdlc/sdlc.local.yaml could not be read, so its base_branch is unknown"); }
+}
+
 /** Throws when the branch or its push target is a base branch; returns the warnings when that cannot be told. */
-function guardBase(root, { branch, remote, target }, pr) {
+function guardBase(root, { branch, remote, target }, pr, cwd) {
   if (remote && onAFork(root, remote, target, pr)) return [];
   const defaults = remote ? defaultBranches(root, remote) : { names: [], known: false };
-  const protectedNames = new Set([...defaults.names, ...(pr?.state === "OPEN" && pr.baseRefName ? [pr.baseRefName] : [])]);
+  const protectedNames = new Set([configuredBase(cwd), ...defaults.names, ...(pr?.state === "OPEN" && pr.baseRefName ? [pr.baseRefName] : [])]);
   const hit = [branch, target].find((name) => protectedNames.has(name));
   if (hit) throw new Error(`'${hit}' is the base branch, and this run may not commit or push to it`);
-  if (defaults.known) return [];
   const usual = [branch, target].find((name) => USUAL_BASES.test(name));
-  if (usual) throw new Error(`the default branch of the remote is unknown, and '${usual}' may be it`);
+  if (usual) throw new Error(defaults.known ? `'${usual}' is a usual name for a base branch, and this run may not commit or push to it` : `the default branch of the remote is unknown, and '${usual}' may be it`);
+  if (defaults.known) return [];
   return [`the default branch of the remote is unknown, so '${target}' was not checked against it`];
 }
 
@@ -349,7 +358,7 @@ export function commitLeftovers({ runDir, cwd = process.cwd() }) {
     const pr = readPr(runDir);
     let to;
     try { to = pushTarget(root, branch, pr); } catch { to = { remote: null, target: branch }; }
-    warnings.push(...guardBase(root, { branch, ...to }, pr));
+    warnings.push(...guardBase(root, { branch, ...to }, pr, cwd));
     if (!read("05-message.txt").trim()) throw new Error("the commit message in 05-message.txt is empty");
     const made = commitPaths(root, [...chosen], files, join(runDir, "05-message.txt"));
     unchanged = made.unchanged;
@@ -385,7 +394,7 @@ function pushTarget(root, branch, pr) {
 
 const SECRET_GUARD = fileURLToPath(new URL("../../hooks/pre-commit-guard.sh", import.meta.url));
 
-/** The addresses `git push <remote>` writes to, after the user's rewrite rules. */
+/** The addresses `git push <remote>` writes to, after the user's rewrite rules; none when git's choice cannot be told. */
 function pushAddresses(root, remote) {
   const named = run(root, ["remote", "get-url", "--push", "--all", "--", remote]);
   if (named.code === 0) return named.out.split(/\r?\n/).filter(Boolean);
@@ -395,16 +404,29 @@ function pushAddresses(root, remote) {
     .filter(({ prefix }) => remote.startsWith(prefix));
   if (!rules.length) return [line(root, ["ls-remote", "--get-url", "--", remote])];
   const best = rules.reduce((a, b) => (b.prefix.length > a.prefix.length ? b : a));
+  if (rules.some((r) => r.prefix === best.prefix && r.base !== best.base)) return [];
   return [best.base + remote.slice(best.prefix.length)];
 }
 
-/** The commits of this clone that the repository at `address` says it has, or null when it could not be asked. */
-function askTarget(root, address) {
+const ASKED = "sdlc-push-target";
+
+/** `git ls-remote` of exactly `address` with the settings of `remote`, or null when git would ask another one. */
+function lsRemote(root, remote, address, flags = [], refs = []) {
   if (!address) return null;
+  const settings = ["uploadpack", "proxy", "proxyAuthMethod"].flatMap((key) => {
+    const value = line(root, ["config", "--get", `remote.${remote}.${key}`]);
+    return value === null ? [] : ["-c", `remote.${ASKED}.${key}=${value}`];
+  });
+  const as = ["-c", `remote.${ASKED}.url=${address}`, ...settings];
   // git would rewrite the address once more; without a way to ask exactly this one, nothing is asked.
-  const exact = [[], ["-c", `url.${address}.insteadOf=${address}`]].find((c) => line(root, [...c, "ls-remote", "--get-url", "--", address]) === address);
-  if (!exact) return null;
-  const r = run(root, [...exact, "ls-remote", "--", address], { env: unattendedEnv(root), timeout: 20000 });
+  const exact = [as, [...as, "-c", `url.${address}.insteadOf=${address}`]].find((c) => line(root, [...c, "ls-remote", "--get-url", ASKED]) === address);
+  return exact ? run(root, [...exact, "ls-remote", ...flags, ASKED, ...refs], { env: unattendedEnv(root), timeout: 20000 }) : null;
+}
+
+/** The commits of this clone that the repository at `address` says it has, or null when it could not be asked. */
+function askTarget(root, remote, address) {
+  const r = lsRemote(root, remote, address);
+  if (!r) return null;
   const rows = r.out.split("\n").filter(Boolean).map((l) => /^([0-9a-f]{40}|[0-9a-f]{64})\t/.exec(l)?.[1]);
   if (r.code !== 0 || !rows.every(Boolean)) return null;
   const ids = [...new Set(rows)];
@@ -415,16 +437,19 @@ function askTarget(root, address) {
 }
 
 /** Throws unless the plugin's secret guard passed every commit this push would publish at any of its addresses. */
-function checkSecrets(root, { branch, remote, name }) {
-  const asked = pushAddresses(root, remote).map((address) => askTarget(root, address));
-  if (!asked.length || asked.includes(null)) {
+function checkSecrets(root, { id, remote, name }) {
+  if (line(root, ["config", "--get", `remote.${remote}.vcs`])) throw new Error(`the push target (${name ? `'${name}'` : ADDRESS}) uses a remote helper (its \`vcs\` setting), so it cannot be checked which commits it has, and nothing was pushed`);
+  const addresses = pushAddresses(root, remote);
+  if (!addresses.length) throw new Error("two `pushInsteadOf` rules fit the push address equally well, so it is unknown where git would push, and nothing was pushed");
+  const asked = addresses.map((address) => askTarget(root, remote, address));
+  if (asked.includes(null)) {
     throw new Error(`the push target (${name ? `'${name}'` : ADDRESS}) could not be asked which commits it already has, so nothing was pushed; the user can look for the cause in a terminal, for example with \`${["git push --dry-run", ...(name ? [quoted(name)] : [])].join(" ")}\``);
   }
-  for (const [known, { unseen }] of new Map(asked.map((a) => [a.known.join("\n"), a]))) runGuard(root, branch, known, unseen);
+  for (const [known, { unseen }] of new Map(asked.map((a) => [a.known.join("\n"), a]))) runGuard(root, id, known, unseen);
 }
 
-function runGuard(root, branch, known, unseen) {
-  const r = spawnSync("bash", [SECRET_GUARD, "--push", `refs/heads/${branch}`],
+function runGuard(root, id, known, unseen) {
+  const r = spawnSync("bash", [SECRET_GUARD, "--push", id],
     { cwd: root, encoding: "utf8", input: known, maxBuffer: 64 * 1024 * 1024 });
   if (!r.error && r.status === 0 && r.stdout === "clean") return;
   const paths = !r.error && r.status === 2 ? [...new Set(list(r.stdout))].sort() : [];
@@ -439,17 +464,20 @@ export function pushBranch({ runDir, cwd = process.cwd() }) {
   if (!branch) throw new Error("HEAD is detached, so there is no branch to push");
   const pr = readPr(runDir);
   const { remote, name, ref, target } = pushTarget(root, branch, pr);
-  const warnings = guardBase(root, { branch, remote, target }, pr);
+  const warnings = guardBase(root, { branch, remote, target }, pr, cwd);
   if (pr?.state === "OPEN" && pr.headRefName && pr.headRefName !== target) {
     throw new Error(`the open pull request is for '${pr.headRefName}', but this branch pushes to '${target}'`);
   }
   const cfg = (...a) => line(root, ["config", "--get", ...a]);
   const subs = cfg("push.recurseSubmodules") ?? (cfg("--type=bool", "submodule.recurse") === "true" ? "on-demand" : "no");
-  checkSecrets(root, { branch, remote, name });
-  const r = run(root, ["-c", "color.push=false", "push", "--no-follow-tags", `--recurse-submodules=${["check", "on-demand"].includes(subs) ? "check" : "no"}`, "--", remote, `refs/heads/${branch}:${ref}`], { env: unattendedEnv(root) });
+  // Scanned and pushed by id: a commit made in between must not go out unscanned.
+  const id = line(root, ["rev-parse", "--verify", "-q", `refs/heads/${branch}^{commit}`]);
+  if (!id) throw new Error(`'${branch}' has no commit to push`);
+  checkSecrets(root, { id, remote, name });
+  const r = run(root, ["-c", "color.push=false", "push", "--no-follow-tags", `--recurse-submodules=${["check", "on-demand"].includes(subs) ? "check" : "no"}`, "--", remote, `${id}:${ref}`], { env: unattendedEnv(root) });
   if (r.code !== 0) {
     throw failure("push", r, {
-      cause: "a hook may have refused it, or the remote could not be reached", status: pushStatus(r.printed, branch, target),
+      cause: "a hook may have refused it, or the remote could not be reached", status: pushStatus(r.printed, id, branch, target),
       command: ["git push --dry-run", ...(name ? [name, target === branch ? branch : `${branch}:${ref}`].map(quoted) : [])].join(" "),
     });
   }

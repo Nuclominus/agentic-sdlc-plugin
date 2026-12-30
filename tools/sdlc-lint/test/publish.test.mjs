@@ -189,6 +189,23 @@ test("an unknown default branch refuses the usual base names and warns for the o
   }
 });
 
+test("the configured base branch and the usual base names are protected beside the default branch", () => {
+  const cases = [["release", "base_branch: release\n", /'release' is the base branch/], ["develop", null, /'develop' is a usual name/], ["fix", "base_branch: [\n", /base_branch is unknown/]];
+  for (const [branch, yaml, why] of cases) {
+    const w = world({ branch });
+    if (yaml) w.write(".sdlc/sdlc.local.yaml", yaml);
+    w.start();
+    w.write("seed.txt", "2\n");
+    const before = w.head();
+    assert.match(w.commit(["seed.txt"]).error ?? "", why, branch);
+    assert.match(w.push().error ?? "", why, branch);
+    assert.deepEqual([w.head(), w.onOrigin(branch)], [before, ""]);
+  }
+  const sub = world({ branch: "release", project: "app" });
+  sub.write("app/.sdlc/sdlc.local.yaml", "base_branch: release\n");
+  assert.match(sub.push().error ?? "", /'release' is the base branch/);
+});
+
 test("a failing hook leaves the index as it was, and none of its output is shown", () => {
   const w = world({ files: { "s.txt": "1\n" } });
   w.write("s.txt", "2\n");
@@ -689,6 +706,50 @@ test("a target that cannot be asked stops the push, and none of its text is show
   assert.equal(gone.onOrigin("fix"), "", "the reachable address gets nothing either");
 });
 
+test("the settings of the remote apply when its target is asked", () => {
+  const w = world();
+  const serve = join(w.top, "serve.sh");
+  const asked = join(w.top, "asked");
+  writeFileSync(serve, `#!/bin/sh\necho x >>"${asked}"\nexec git-upload-pack "$@"\n`);
+  chmodSync(serve, 0o755);
+  w.git("config", "remote.origin.uploadpack", serve);
+  assert.equal(w.push().code, 0);
+  assert.equal(readFileSync(asked, "utf8"), "x\nx\n", "for the default branch and for the commits");
+  const log = join(w.top, "args");
+  const p = world({ env: askedGit(`printf '%s ' "$@" >"${log}"; exit 1`) });
+  p.git("config", "remote.origin.proxy", "http://127.0.0.1:9");
+  p.push();
+  assert.match(readFileSync(log, "utf8"), /remote\.sdlc-push-target\.proxy=http:\/\/127\.0\.0\.1:9 /);
+});
+
+test("a push whose repository cannot be told is stopped", () => {
+  const tied = world();
+  for (const name of ["a.git", "b.git"]) tied.git("config", `url.${bareRepo(tied, name)}.pushInsteadOf`, "alias:x");
+  tied.git("config", "remote.pushDefault", "alias:x");
+  const helper = world();
+  helper.git("config", "remote.origin.vcs", "other");
+  for (const [w, why] of [[tied, /two `pushInsteadOf` rules/], [helper, /remote helper/]]) {
+    const r = w.push();
+    assert.equal(r.code, 2);
+    assert.match(r.error, why);
+    assert.ok(!JSON.stringify(r).includes(w.top), "no address is shown");
+  }
+  for (const name of ["a.git", "b.git"]) assert.equal(refsOf(join(tied.top, name)), "");
+});
+
+test("a commit made while the scan runs is not pushed", () => {
+  const bin = mkdtempSync(join(tmpdir(), "publish-bash-"));
+  const env = { PATH: `${bin}:${process.env.PATH}` };
+  const w = world({ env });
+  const real = execFileSync("sh", ["-c", "command -v bash"], { encoding: "utf8" }).trim();
+  writeFileSync(join(bin, "bash"), `#!/bin/sh\n"${real}" "$@"; code=$?\ncd "${w.root}" && echo ${KEY} >late.txt && git add late.txt && git commit -qm late >&2\nexit $code\n`);
+  chmodSync(join(bin, "bash"), 0o755);
+  const scanned = w.head();
+  assert.equal(w.push().code, 0);
+  assert.notEqual(w.head(), scanned);
+  assert.equal(w.onOrigin("fix"), scanned);
+});
+
 test("the target is asked without a prompt, and with a time limit", () => {
   const log = join(mkdtempSync(join(tmpdir(), "publish-log-")), "env");
   const w = world({ env: askedGit(`printf '%s %s %s' "$GIT_TERMINAL_PROMPT" "$GCM_INTERACTIVE" "$GIT_SSH_COMMAND" >"${log}"`) });
@@ -915,10 +976,11 @@ test("nothing a hook or the remote prints is shown or saved when the push fails"
   hookFile(local, "pre-push", PRINTS);
   const far = world();
   originHook(far, "pre-receive", PRINTS);
-  for (const w of [local, far]) {
+  for (const [w, why] of [[local, "a hook may have refused it, or the remote could not be reached"], [far, "! [remote rejected] fix -> fix (pre-receive hook declined)"]]) {
     const r = w.push();
     assert.equal(r.code, 2);
-    assert.match(r.error, /^git push failed \(exit code 1\): ! \[remote rejected\] fix -> fix \((reason not shown|pre-receive hook declined)\); \d+ lines of output not shown; the user .* `git push --dry-run origin fix`$/);
+    assert.ok(r.error.startsWith(`git push failed (exit code 1): ${why}; `), r.error);
+    assert.match(r.error, /; \d+ lines of output not shown; the user .* `git push --dry-run origin fix`$/);
     for (const text of [JSON.stringify(r), plain(w, "push-branch", "docs/plans/x"), saved(w)]) assert.doesNotMatch(text, FOREIGN);
   }
 });
