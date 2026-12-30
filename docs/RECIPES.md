@@ -125,7 +125,8 @@ triage:
 | several fixes, or an `unproven` cause | the full recipe for now; `fix-batch` is reserved for this and is not available yet |
 
 `--workflow=NAME` overrides the table; `--no-auto-workflow` ignores the triage. If the policy requires
-a phase that `quick-fix` lacks (`goal` requires `test`), the full recipe runs instead.
+a phase that `quick-fix` lacks (`goal` requires `test`), the full recipe runs instead; if that recipe
+lacks the phase too, the run halts.
 
 **When security is skipped.** After QA the run measures what it really changed since it started. It
 skips security only when the change is at most 5 files and 200 lines (tests included), touches no

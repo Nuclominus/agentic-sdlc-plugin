@@ -737,8 +737,8 @@ function renderScopePrint(scope) {
   const limits = max_files === null && max_loc !== null
     ? `no file limit, up to ${counted(max_loc, "line")}`
     : `${max_files === null ? "" : "up to "}${renderLimits(scope)}`;
-  const larger = max_files === null && max_loc === null ? "" : "is larger or ";
-  return `   scope: ${limits}; security runs only if a change ${larger}touches a sensitive path`;
+  const larger = max_files === null && max_loc === null ? "" : "is larger, ";
+  return `   scope: ${limits}; security runs only if a change ${larger}touches a sensitive path, adds a line with a secret word or cannot be measured`;
 }
 
 function hasCheckpoints(dir) {

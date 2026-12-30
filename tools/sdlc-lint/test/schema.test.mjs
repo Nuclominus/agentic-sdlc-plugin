@@ -488,3 +488,9 @@ test("the cost cap is resolved in the command, never in prose", () => {
 // RETIRED — see caps.test.mjs, "an exact recipe name beats '*', and both beat the recipe" and
 // "a missing key is NOT an override". Precedence is now executable rather than documented.
 
+
+test("the scope gate's description names every reason the phase runs", () => {
+  const text = readFileSync(join(REPO, "schemas", "workflow.schema.json"), "utf8");
+  const gate = /"description": "(Scope gate\.[^"]*)"/.exec(text)[1];
+  for (const reason of [/larger/, /sensitive path/, /secret word/, /cannot be measured/]) assert.match(gate, reason);
+});

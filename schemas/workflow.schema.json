@@ -103,7 +103,7 @@
                   },
                   {
                     "type": "object",
-                    "description": "Scope gate. The phase is judged on the diff of this run, after the code is written, against the recipe's `scope` limits and the sensitive-path list. Verdict `within` skips the phase at no cost; `sensitive` and `unknown` (no baseline, or a changed binary file) dispatch it; `oversize` is decided by the policy's `on_cap`, and going on always dispatches it.",
+                    "description": "Scope gate. The phase is judged on the diff of this run, after the code is written, against the recipe's `scope` limits and the sensitive-path list. Verdict `within` skips the phase at no cost. The phase runs when the change is larger than the limits (`oversize`: the policy's `on_cap` decides whether the run goes on), touches a sensitive path or adds a line with a secret word (`sensitive`), or cannot be measured (`unknown`).",
                     "required": ["scope"],
                     "additionalProperties": false,
                     "properties": {

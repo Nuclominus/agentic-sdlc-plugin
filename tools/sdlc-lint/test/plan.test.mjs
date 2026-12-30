@@ -2193,7 +2193,7 @@ test("triage: a brief without it, or of another kind, selects as before", () => 
 
 // ---------------------------------------------------------------- scope limits and sensitive paths
 
-const SCOPE_LINE = "   scope: up to 5 files, 200 lines; security runs only if a change is larger or touches a sensitive path";
+const SCOPE_LINE = "   scope: up to 5 files, 200 lines; security runs only if a change is larger, touches a sensitive path, adds a line with a secret word or cannot be measured";
 const scopePrints = (prints) => prints.filter((p) => p.startsWith("   scope:") || p.startsWith("🔧 Scope limits"));
 
 /** Makes the branch's starting diff one safe line, so lightweight-no-db wants to fire. */
@@ -2232,10 +2232,10 @@ test("scope: security of the shipped quick-fix survives a small, safe starting d
 
 test("scope: a project override replaces one limit, null removes one, and both are announced", () => {
   const cases = [
-    ["{ max_loc: 300 }", 5, 300, "5 files, 300 lines", "up to 5 files, 300 lines; security runs only if a change is larger or touches a sensitive path"],
-    ["{ max_files: null }", null, 200, "no file limit, 200 lines", "no file limit, up to 200 lines; security runs only if a change is larger or touches a sensitive path"],
-    ["{ max_loc: null }", 5, null, "5 files, no line limit", "up to 5 files, no line limit; security runs only if a change is larger or touches a sensitive path"],
-    ["{ max_files: null, max_loc: null }", null, null, "no file limit, no line limit", "no file limit, no line limit; security runs only if a change touches a sensitive path"],
+    ["{ max_loc: 300 }", 5, 300, "5 files, 300 lines", "up to 5 files, 300 lines; security runs only if a change is larger, touches a sensitive path, adds a line with a secret word or cannot be measured"],
+    ["{ max_files: null }", null, 200, "no file limit, 200 lines", "no file limit, up to 200 lines; security runs only if a change is larger, touches a sensitive path, adds a line with a secret word or cannot be measured"],
+    ["{ max_loc: null }", 5, null, "5 files, no line limit", "up to 5 files, no line limit; security runs only if a change is larger, touches a sensitive path, adds a line with a secret word or cannot be measured"],
+    ["{ max_files: null, max_loc: null }", null, null, "no file limit, no line limit", "no file limit, no line limit; security runs only if a change touches a sensitive path, adds a line with a secret word or cannot be measured"],
   ];
   for (const [entry, files, loc, now, line] of cases) {
     const t = triageWorld({ localYaml: `scope_limits:\n  quick-fix: ${entry}\n  some-other: { max_loc: 9 }\n` });
