@@ -7,12 +7,15 @@ import { doneUnitIds, loadCheckpoints } from "./reentry.mjs";
 import {
   blindSpot, currentState, matchCommits, matchPlaces, measureChange, readVersions, scanCommits, scanPush, scanVersions, takeBaseline,
 } from "./scope-measure.mjs";
+import { tooOld } from "../land/git.mjs";
 import { SECRET_WORDS } from "../resolve/skiprules.mjs";
 
 export const SCOPE_FILE = "_scope.json";
 export const SCOPE_ANSWERS = ["continue", "stop"];
 export const PUSH_ANSWERS = ["push", "stop"];
 const SHOWN = 20;
+// `log --diff-merges=first-parent`; documented in docs/INSTALLATION.md.
+const MIN_GIT = [2, 31, 0];
 const LIMIT_KEYS = ["max_files", "max_loc"];
 
 const isLimit = (v) => v === null || (Number.isInteger(v) && v >= 1);
@@ -119,7 +122,7 @@ export function startScope({ checkpointDir, cwd = process.cwd() }) {
     warnings = missed("phases already ran");
   } else {
     ({ tree: start_tree, head: start_head } = takeBaseline(cwd));
-    if (!start_tree) warnings = missed("git could not snapshot the working tree");
+    if (!start_tree) warnings = missed(`git could not snapshot the working tree${tooOld(MIN_GIT)}`);
   }
   writeState(checkpointDir, { ...state, start_tree, start_head });
   return { start_tree, warnings };
@@ -143,7 +146,7 @@ const stamp = (now) => new Date(now).toISOString().replace(/\.\d{3}Z$/, "Z");
 
 // git's own error text is dropped: a scan error must not carry file content.
 function attempt(what, fn) {
-  try { return { value: fn() }; } catch { return { failed: `git could not ${what}` }; }
+  try { return { value: fn() }; } catch { return { failed: `git could not ${what}${tooOld(MIN_GIT)}` }; }
 }
 
 export function checkScope({ checkpointDir, cwd = process.cwd(), headless = false, now = Date.now() }) {
@@ -156,7 +159,7 @@ export function checkScope({ checkpointDir, cwd = process.cwd(), headless = fals
   let tree = null;
   let secrets = { secret_matches: [], secret_off_disk: [], secret_history: [] };
 
-  if (!files) judged.reason = why;
+  if (!files) judged.reason = `${why}${tooOld(MIN_GIT)}`;
   else {
     const versions = attempt("read the committed and staged work since the commit at the start (HEAD or that commit may be gone)",
       () => readVersions(change, { files, startHead: state.start_head }));

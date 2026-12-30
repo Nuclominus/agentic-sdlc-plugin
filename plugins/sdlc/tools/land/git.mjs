@@ -88,3 +88,10 @@ export function gitVersion() {
   const m = /(\d+)\.(\d+)(?:\.(\d+))?/.exec(runGit(["--version"], {}).stdout);
   return m ? [Number(m[1]), Number(m[2]), Number(m[3] ?? 0)] : [0, 0, 0];
 }
+
+/** `; git X is too old: Y or newer is needed` when this git is older than `min`, else an empty string. */
+export function tooOld(min) {
+  const have = gitVersion();
+  const at = have.findIndex((n, i) => n !== min[i]);
+  return at >= 0 && have[at] < min[at] ? `; git ${have.join(".")} is too old: ${min.join(".")} or newer is needed` : "";
+}

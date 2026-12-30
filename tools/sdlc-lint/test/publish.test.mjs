@@ -464,6 +464,34 @@ test("a new branch goes to origin, and one tracking the base branch never reache
   }
 });
 
+/** A `git` that reports `version` and refuses any call holding one of `unknown`, as an older one does. */
+function oldGit(version, unknown, code) {
+  const bin = mkdtempSync(join(tmpdir(), "publish-git-"));
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  writeFileSync(join(bin, "git"), `#!/bin/sh\n[ "$1" = --version ] && { echo "git version ${version}"; exit 0; }\ncase " $* " in *" ${unknown}"*) exit ${code};; esac\nexec "${real}" "$@"\n`);
+  chmodSync(join(bin, "git"), 0o755);
+  return { PATH: `${bin}:${process.env.PATH}` };
+}
+
+test("an option this git does not know is named as an old git, any other failure is not", () => {
+  const w = world({ env: oldGit("2.24.1", "--pathspec-from-file", 129) });
+  w.start();
+  w.write("seed.txt", "2\n");
+  const r = w.commit(["seed.txt"]);
+  assert.match(r.warnings.join(), /exit code 129[^]*git 2\.24\.1 is too old: 2\.25\.0 or newer is needed/);
+  const other = world({ env: oldGit("2.24.1", "--pathspec-from-file", 1) });
+  other.start();
+  other.write("seed.txt", "2\n");
+  assert.doesNotMatch(other.commit(["seed.txt"]).warnings.join(), /too old/);
+});
+
+test("no call needs an option newer than the documented git", () => {
+  const w = world({ env: oldGit("2.25.0", "--no-relative", 129) });
+  w.start();
+  w.write("seed.txt", "2\n");
+  assert.equal(w.commit(["seed.txt"]).code, 0);
+});
+
 const KEY = "AKIAABCDEFGHIJKLMNOP";
 const keyed = (path, opts) => {
   const w = world(opts);

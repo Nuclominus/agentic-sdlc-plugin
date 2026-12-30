@@ -155,7 +155,10 @@ minor version; every skill this marketplace declares exists at that pin.
 
 - Claude Code (latest).
 - API Tier 2+ or Claude Max — a medium feature uses a large token volume; lower tiers may be throttled.
-- A Git repository for `document-writer` (PR creation).
+- A Git repository for `document-writer` (PR creation). Its commit step needs git 2.25.0 or newer.
+- `quick-fix`, and any recipe with a `gate: {scope: true}`: git 2.31.0 or newer. With an older git the
+  scope check cannot read the commits: security always runs, and the run asks before the push (a
+  headless run stops).
 - Docs repo mode (`docs_repo`, opt-in): git 2.33.0 or newer (`/sdlc:doctor` checks it), and direct
   push rights to the code base branch and the docs repo's main branch: `land` and the run archive
   push to them without a PR. A base branch that requires pull requests is not supported yet

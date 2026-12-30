@@ -652,6 +652,26 @@ const secrets = (w, expected, verdict = "sensitive", history = []) => {
   return r;
 };
 
+scenario("a scan an old git cannot do names the version it needs", {}, (w) => {
+  const bin = mkdtempSync(join(tmpdir(), "scope-git-"));
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const shim = (version) => writeFileSync(join(bin, "git"), `#!/bin/sh\n[ "$1" = --version ] && { echo "git version ${version}"; exit 0; }\ncase " $* " in *" --diff-merges"*) exit 128;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  const env = { PATH: `${bin}:${process.env.PATH}` };
+  const ask = (...a) => JSON.parse(w.cli(["x", ...a, "--json"], { env }).stdout);
+  w.start();
+  w.write("a.txt", "one\ntwo\n");
+  w.git("commit", "-qam", "c");
+  shim("2.30.2");
+  const old = /git 2\.30\.2 is too old: 2\.31\.0 or newer is needed/;
+  const r = ask();
+  assert.deepEqual([r.verdict, r.run_security], ["unknown", true]);
+  assert.match(r.reason, old);
+  assert.match(ask("--push").reason, old);
+  shim("2.31.0");
+  assert.doesNotMatch(ask().reason, /too old/);
+  rmSync(bin, { recursive: true, force: true });
+});
+
 const phaseFile = (w, phase, status) => writeFileSync(join(w.checkpointDir, `${phase}.json`), JSON.stringify({ phase, status, completed_at: "2026-12-30T00:00:00Z" }));
 const phaseFiles = (w) => readdirSync(w.checkpointDir).filter((f) => !f.startsWith("_")).sort();
 const reopen = (w) => {

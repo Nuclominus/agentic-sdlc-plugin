@@ -7,11 +7,13 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { TREE_ID, runIdentity } from "./loop.mjs";
 import { scopeBaseline } from "./scope.mjs";
-import { unattendedEnv } from "../land/git.mjs";
+import { tooOld, unattendedEnv } from "../land/git.mjs";
 
 export const LEFTOVERS_FILE = "_leftovers.json";
 const OWN_FILE = "05-own.txt";
 const SHOWN = 20;
+// `--pathspec-from-file`; documented in docs/INSTALLATION.md.
+const MIN_GIT = [2, 25, 0];
 
 // Settings of the user that would change what a call reads or prints; the ones for one command stand at its call.
 const PINNED = ["-c", "core.fsmonitor=false", "-c", "color.ui=false"];
@@ -36,7 +38,7 @@ function pushStatus(printed, branch, target) {
 }
 function failure(step, r, { cause, status, command } = {}) {
   const unseen = r.printed.length - (status ? 1 : 0);
-  return new Error([`git ${step} failed (${r.code < 0 ? "it did not run to its end" : `exit code ${r.code}`})${status || cause ? `: ${status || cause}` : ""}`,
+  return new Error([`git ${step} failed (${r.code < 0 ? "it did not run to its end" : `exit code ${r.code}`})${status || cause ? `: ${status || cause}` : ""}${r.code === 129 ? tooOld(MIN_GIT) : ""}`,
     unseen && `${unseen} line${unseen === 1 ? "" : "s"} of output not shown`,
     command && `the user can look for the cause in a terminal, for example with \`${command}\``].filter(Boolean).join("; "));
 }
@@ -227,7 +229,7 @@ function linesOf({ committed, left_uncommitted, mixed, warnings }) {
   ];
 }
 
-const NAMES = ["-z", "--name-only", "--no-renames", "--ignore-submodules=none", "--no-relative"];
+const NAMES = ["-z", "--name-only", "--no-renames", "--ignore-submodules=none"];
 
 /** The paths whose entry in the prepared index is not what git computes from the disk without any cached file times. */
 function staleEntries(root, paths, env, file) {
