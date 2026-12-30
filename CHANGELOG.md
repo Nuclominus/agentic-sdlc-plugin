@@ -27,6 +27,9 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 - When a run is resumed before its documentation phase finished, a security skip is judged again.
 - `quick-fix` needs git 2.31.0 or newer; the documentation phase's commit step needs 2.25.0.
 - `run/cli.mjs` commands `scope`, `leftovers`, `push-branch` and `pr-body`.
+- `/sdlc:doctor` checks that the `jq` the plugins' hooks call can actually run. A `jq` that is missing
+  or built for another CPU made most guard hooks skip their check without a message; the doctor now
+  names the affected hooks and the fix. In its JSON this is `hook_tools`. The hooks are unchanged.
 
 ### Changed
 

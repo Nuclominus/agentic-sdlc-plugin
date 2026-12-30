@@ -24,7 +24,9 @@ that fits prints whole; a larger one goes to a per-run private `plan_file` and t
 reads each agent's blocks at dispatch with `resolve/cli.mjs block`, keeping the start window at one
 resolve call ([[decisions/ADR-0019-the-run-start-is-one-command]]). `resolve/cli.mjs deps` is `/sdlc:doctor`'s entry to the same
 dependency preflight, read-only (no stamp, no enforcement), plus a per-catalog report for
-`kind: skill-catalog` dependencies (`resolve/catalogs.mjs`, ADR-0036). The run seal
+`kind: skill-catalog` dependencies (`resolve/catalogs.mjs`, ADR-0036). With `--probe` it also runs the
+`jq` the hooks call (`resolve/hooktools.mjs`): the hooks test only that `jq` exists, so one that cannot
+execute turns most of them into silent no-ops. The run seal
 (`run/finish.mjs`) also audits every catalog `Skill` call against the static role matrix
 (`usage/skill-scope.mjs`, [[decisions/ADR-0037-off-matrix-skill-use-is-audited-not-blocked]]). The
 compliance contract `3b-1a-skill-scope` and the AAR's scope-leak finding read that audit, and it

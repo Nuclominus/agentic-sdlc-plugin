@@ -1616,6 +1616,11 @@ test("resolveDeps: the run's own preflight, read-only — no stamp — with the 
     assert.equal(r.ok, true);
     assert.equal(existsSync(join(w.cfg, ".sdlc-deps-preflight.json")), false, "diagnosing never writes the fast-path stamp");
     assert.equal(r.would_abort_pipeline, false);
+    assert.equal(r.hook_tools, null, "without --probe nothing is spawned");
+    write(join(w.plug, "hooks", "guard.sh"), "jq -r .a\n");
+    const [jq] = resolveDeps({ cwd: w.proj, env: { ...w.env, PATH: "" }, probe: true }).hook_tools;
+    assert.equal(jq.status, "missing");
+    assert.deepEqual(jq.hooks, ["demo/guard.sh"]);
     assert.equal(r.deps_preflight.cat.policy, "warn");
     const [cat] = r.skill_catalogs;
     assert.deepEqual(cat.assigned_missing, [{ skill: "sec", roles: [{ role: "developer", policy: "mandatory" }] }]);

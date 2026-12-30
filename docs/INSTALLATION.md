@@ -167,6 +167,8 @@ this marketplace declares exists at that pin.
 - `quick-fix`, and any recipe with a `gate: {scope: true}`: git 2.31.0 or newer. With an older git the
   scope check cannot read the commits: security always runs, and the run asks before the push (a
   headless run stops).
+- `jq` that runs on this machine: the plugins' guard hooks read their input with it, and most skip
+  their check without a message when it is missing (`/sdlc:doctor` checks it).
 - Docs repo mode (`docs_repo`, opt-in): git 2.33.0 or newer (`/sdlc:doctor` checks it), and direct
   push rights to the code base branch and the docs repo's main branch: `land` and the run archive
   push to them without a PR. A base branch that requires pull requests is not supported yet
