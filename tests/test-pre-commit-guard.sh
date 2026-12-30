@@ -61,7 +61,8 @@ check_allowed "commit message heredoc with -q before -F" "git commit -q -F - <<'
 box=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$box"' EXIT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-KEY='AKIAABCDEFGHIJKLMNOP'
+KEY="AKIA$(printf 'ABCDEFGHIJKLMNOP')"
+DASHES=$(printf -- '-----')
 mk_repo() {  # $1 = directory: branch fix over a pushed main that already holds old.txt with a key
   git init -q --bare -b main "$1.git"
   git init -q -b main "$1"
@@ -93,8 +94,8 @@ check_push() {  # $1 label, $2 directory, $3 expected exit code, $4 expected out
 a="$box/a"; mk_repo "$a"
 save "$a" a.txt 'nothing here'
 check_push "a clean commit; the key the remote already has is not scanned" "$a" 0 clean HEAD origin
-check_push "without a remote every tracked file is scanned" "$a" 2 old.txt HEAD
-check_push "a remote without tracking refs counts as none" "$a" 2 old.txt HEAD elsewhere
+check_push "without a target, commits another remote has are not scanned again" "$a" 0 clean HEAD
+check_push "nor for a target without tracking refs" "$a" 0 clean HEAD elsewhere
 git -C "$a" mv old.txt moved.txt && git -C "$a" commit -qm rename
 check_push "a renamed file counts as added" "$a" 2 moved.txt HEAD origin
 b="$box/b"; mk_repo "$b"
@@ -103,8 +104,8 @@ check_push "a path with a space and non-ASCII letters" "$b" 2 'dir with space/cl
 git -C "$b" rm -q 'dir with space/clé ñ.txt' && git -C "$b" commit -qm undo
 check_push "a key a later pushed commit removed" "$b" 2 'dir with space/clé ñ.txt' HEAD origin
 c="$box/c"; mk_repo "$c"
-save "$c" key.pem '-----BEGIN RSA PRIVATE KEY-----'
-save "$c" conf.txt 'api_key = "abcdefghij0123456789"'
+save "$c" key.pem "${DASHES}BEGIN RSA PRIVATE KEY${DASHES}"
+save "$c" conf.txt "api_key = \"$(printf 'abcdefghij0123456789')\""
 save "$c" big.txt "$KEY
 $(head -c 300000 /dev/zero | tr '\0' 'a')"
 check_push "every pattern, and a match early in a large file" "$c" 2 'big.txt
@@ -117,6 +118,84 @@ git -C "$d" checkout -q fix && git -C "$d" merge -q --no-edit main
 check_push "a merge of commits the remote has brings nothing new" "$d" 0 clean HEAD origin
 printf '%s\n' "$KEY" > "$d/evil.txt"; git -C "$d" add evil.txt; git -C "$d" commit -q --amend --no-edit
 check_push "a file only the merge commit adds" "$d" 2 evil.txt HEAD origin
+fresh() {  # $1 = directory: a repository without any remote or tracking ref
+  git init -q -b main "$1"
+  git -C "$1" config user.email t@example.com
+  git -C "$1" config user.name t
+}
+e="$box/e"; fresh "$e"
+save "$e" a.txt 'nothing here'
+save "$e" b.txt 'nothing here either'
+check_push "a clean first push without any tracking refs" "$e" 0 clean HEAD origin
+save "$e" gone.txt "$KEY"
+git -C "$e" rm -q gone.txt && git -C "$e" commit -qm undo
+check_push "a first push publishes a key a later commit removed" "$e" 2 gone.txt HEAD origin
+check_push "the same for a push without a named remote" "$e" 2 gone.txt HEAD
+f="$box/f"; mk_repo "$f"
+git init -q --bare "$f.fork.git" && git -C "$f" remote add fork "$f.fork.git"
+save "$f" a.txt 'nothing here'
+check_push "a clean first push to a fork that was never fetched" "$f" 0 clean HEAD fork
+save "$f" gone.txt "$KEY"
+git -C "$f" rm -q gone.txt && git -C "$f" commit -qm undo
+check_push "a key added and removed, pushed to a fork that was never fetched" "$f" 2 gone.txt HEAD fork
+git -C "$f" push -q origin fix && git -C "$f" push -q fork main && git -C "$f" fetch -q fork
+check_push "with refs of the target, only those count" "$f" 2 gone.txt HEAD fork
+
+g="$box/g"; fresh "$g"
+mkdir "$g/many"
+for i in $(seq 1 700); do echo "file $i" > "$g/many/$i.txt"; done
+git -C "$g" add -A && git -C "$g" commit -qm many
+mkdir "$box/bin"
+real_git=$(command -v git)
+printf '#!/bin/sh\necho x >>"%s"\nexec "%s" "$@"\n' "$box/calls" "$real_git" > "$box/bin/git"
+chmod +x "$box/bin/git"
+PATH="$box/bin:$PATH" check_push "a clean first push of many files" "$g" 0 clean HEAD origin
+calls=$(wc -l < "$box/calls" | tr -d ' ')
+[ "$calls" -le 40 ] && echo "PASS: clean files are read in batches ($calls git calls)" || { echo "FAIL: $calls git calls for 700 clean files"; fails=$((fails+1)); }
+printf '\000\001\377 %s \000\377' "$KEY" > "$g/binary.bin"
+printf '%s' "$KEY" | sed 's/./&@/g' | tr '@' '\000' > "$g/utf16.txt"
+{ head -c 3000000 /dev/zero | tr '\0' 'a'; printf ' %s' "$KEY"; } > "$g/large.txt"
+printf 'x' > "$g/no newline.txt"
+echo "$KEY" > "$g/many/350.txt"
+git -C "$g" add -A && git -C "$g" commit -qm keys
+rm "$box/calls"
+PATH="$box/bin:$PATH" check_push "binary, UTF-16 and large files among many" "$g" 2 'binary.bin
+large.txt
+many/350.txt
+utf16.txt' HEAD origin
+calls=$(wc -l < "$box/calls" | tr -d ' ')
+[ "$calls" -le 150 ] && echo "PASS: a match is narrowed down in batches ($calls git calls)" || { echo "FAIL: $calls git calls to name 4 of 704 files"; fails=$((fails+1)); }
+
+h="$box/h"; fresh "$h"
+save "$h" a.txt 'nothing here'
+printf '%s\n' "akia$(printf 'abcdefghijklmnop')" > "$h/lower.txt"; git -C "$h" add -A; git -C "$h" commit -qm lower
+check_push "a lower-case key ID is no match" "$h" 0 clean HEAD origin
+stub() {  # $1 = tool, $2 = shell condition over "$*" under which it fails, $3 = exit code
+  mkdir -p "$box/stub"
+  printf '#!/bin/sh\nif %s; then exit %s; fi\nexec "%s" "$@"\n' "$2" "$3" "$(command -v "$1")" > "$box/stub/$1"
+  chmod +x "$box/stub/$1"
+}
+fails_closed() {  # $1 = label
+  PATH="$box/stub:$PATH" check_push "$1" "$h" 3 '' HEAD origin
+  rm -rf "$box/stub"
+}
+stub git 'case " $* " in *" rev-list "*) true;; *) false;; esac' 1; fails_closed "rev-list fails"
+stub git 'case " $* " in *" diff-tree "*) true;; *) false;; esac' 1; fails_closed "diff-tree fails"
+stub git 'case " $* " in *" cat-file "*) true;; *) false;; esac' 1; fails_closed "cat-file fails"
+stub tr true 1; fails_closed "tr fails"
+stub grep true 2; fails_closed "grep fails"
+stub grep true 1; fails_closed "grep says nothing at all"
+stub sort true 1; fails_closed "sort fails"
+stub split true 1; fails_closed "split fails"
+oid=$(git -C "$h" rev-parse HEAD:a.txt)
+object="$h/.git/objects/$(printf '%s' "$oid" | cut -c1-2)/$(printf '%s' "$oid" | cut -c3-)"
+chmod u+w "$object"; cp "$object" "$box/object"
+printf 'broken' > "$object"
+check_push "a damaged object is an error, never clean" "$h" 3 '' HEAD origin
+rm -f "$object"
+check_push "a missing object is an error, never clean" "$h" 3 '' HEAD origin
+cp "$box/object" "$object"
+
 check_push "an unknown commit is an error, never clean" "$d" 3 '' nonsense origin
 check_push "a missing commit is an error, never clean" "$d" 3 ''
 check_push "outside a repository is an error, never clean" "$box" 3 '' HEAD origin

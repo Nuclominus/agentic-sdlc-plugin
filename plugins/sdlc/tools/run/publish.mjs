@@ -387,11 +387,7 @@ const SECRET_GUARD = fileURLToPath(new URL("../../hooks/pre-commit-guard.sh", im
 
 /** Throws unless the plugin's secret guard passed every commit this push would publish. */
 function checkSecrets(root, branch, name) {
-  // The tracking refs describe the fetch address; for a push to another repository they prove nothing.
-  const fetched = name && line(root, ["remote", "get-url", name]);
-  const same = (url) => url === fetched || (repoId(url) !== null && repoId(url) === repoId(fetched));
-  const known = Boolean(fetched) && pushUrls(root, name).every(same);
-  const r = spawnSync("bash", [SECRET_GUARD, "--push", `refs/heads/${branch}`, ...(known ? [name] : [])],
+  const r = spawnSync("bash", [SECRET_GUARD, "--push", `refs/heads/${branch}`, ...(name ? [name] : [])],
     { cwd: root, encoding: "utf8", input: "", maxBuffer: 64 * 1024 * 1024 });
   if (!r.error && r.status === 0 && r.stdout === "clean") return;
   const paths = !r.error && r.status === 2 ? [...new Set(list(r.stdout))].sort() : [];

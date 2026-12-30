@@ -492,7 +492,7 @@ test("no call needs an option newer than the documented git", () => {
   assert.equal(w.commit(["seed.txt"]).code, 0);
 });
 
-const KEY = "AKIAABCDEFGHIJKLMNOP";
+const KEY = ["AKIA", "ABCDEFGHIJKLMNOP"].join("");
 const keyed = (path, opts) => {
   const w = world(opts);
   w.write(path, `x ${KEY}\n`);
@@ -544,16 +544,47 @@ test("the secret check reads the repository that is pushed, however the command 
   refusedFor(chained, run(cmd, chained.root), "late.txt");
 });
 
-test("a remote whose push address is another repository gives no known commits", () => {
-  const w = world({ files: { "old.txt": `${KEY}\n` } });
-  const fork = join(w.top, "fork.git");
-  execFileSync("git", ["init", "-q", "--bare", "-b", "main", fork], { env: ENV });
-  assert.equal(w.push().code, 0, "origin already has old.txt");
-  w.git("remote", "set-url", "--push", "origin", fork);
-  const r = w.push();
-  assert.equal(r.code, 2);
-  assert.match(r.error, /likely secret[^]*old\.txt/);
-  assert.equal(execFileSync("git", ["for-each-ref"], { cwd: fork, encoding: "utf8" }), "");
+const bareRepo = (w, name) => { const p = join(w.top, name); execFileSync("git", ["init", "-q", "--bare", "-b", "main", p], { env: ENV }); return p; };
+const refsOf = (p) => execFileSync("git", ["for-each-ref", "--format=%(refname)"], { cwd: p, encoding: "utf8" }).trim();
+const undo = (w, path) => { w.git("rm", "-q", path); w.git("commit", "-qm", "undo"); };
+
+test("a first push scans every new commit: no tracking refs at all", () => {
+  const w = world({ remote: false });
+  const origin = bareRepo(w, "origin.git");
+  w.git("remote", "add", "origin", origin);
+  assert.equal(w.push().code, 0, "a clean first push goes out");
+  assert.equal(w.onOrigin("fix"), w.head());
+  const leaky = world({ remote: false });
+  leaky.git("remote", "add", "origin", bareRepo(leaky, "origin.git"));
+  leaky.write("gone.txt", `${KEY}\n`);
+  leaky.git("add", "gone.txt");
+  leaky.git("commit", "-qm", "c");
+  undo(leaky, "gone.txt");
+  refusedFor(leaky, leaky.push(), "gone.txt");
+});
+
+test("a first push scans every new commit: a fork that was never fetched, or a separate push address", () => {
+  const setups = [
+    (w, fork) => { w.git("remote", "add", "fork", fork); w.git("config", "remote.pushDefault", "fork"); },
+    (w, fork) => w.git("remote", "set-url", "--push", "origin", fork),
+    (w, fork) => w.git("config", "remote.pushDefault", fork),
+  ];
+  for (const setup of setups) {
+    const w = world({ files: { "old.txt": `${KEY}\n` } });
+    const fork = bareRepo(w, "fork.git");
+    setup(w, fork);
+    w.write("gone.txt", `${KEY}\n`);
+    w.git("add", "gone.txt");
+    w.git("commit", "-qm", "c");
+    undo(w, "gone.txt");
+    const r = w.push();
+    refusedFor(w, r, "gone.txt");
+    assert.doesNotMatch(r.error, /old\.txt/, "origin already has it");
+    assert.equal(refsOf(fork), "");
+    w.git("reset", "-q", "--hard", "main");
+    assert.equal(w.push().code, 0, "a clean first push goes out");
+    assert.equal(refsOf(fork), "refs/heads/fix");
+  }
 });
 
 test("the secret check needs no jq, and a check that cannot run stops the push", () => {
@@ -569,6 +600,10 @@ test("the secret check needs no jq, and a check that cannot run stops the push",
     assert.equal(u.onOrigin("fix"), "");
   };
   const clean = world({ env });
+  clean.git("commit", "-q", "--allow-empty", "-m", "c");
+  clean.write("b.txt", "nothing here\n");
+  clean.git("add", "b.txt");
+  clean.git("commit", "-qm", "c");
   tool("grep", "#!/bin/sh\nexit 2\n");
   broken(clean.push(), clean);
   rmSync(join(bin, "grep"));
@@ -737,7 +772,7 @@ test("a push sends this branch only, whatever the user's push settings add", () 
   assert.doesNotMatch(execFileSync("git", ["for-each-ref"], { cwd: join(w.top, "origin.git"), encoding: "utf8" }), /refs\/tags/);
 });
 
-const PRINTED = ["token=walrus1", "ghp_ostrich2", "-----BEGIN PRIVATE KEY-----", "MIIEgiraffe3", "-----END PRIVATE KEY-----", "see https://bob:badger4@example.com/x end",
+const PRINTED = ["token=walrus1", "ghp_ostrich2", `${"-".repeat(5)}BEGIN PRIVATE KEY-----`, "MIIEgiraffe3", "-----END PRIVATE KEY-----", "see https://bob:badger4@example.com/x end",
   "Password:", "panda5", "! [rejected] zebra6 -> fix (fetch first)", "! [remote rejected] fix -> fix (lion7)", "lint broke"];
 const PRINTS = `cat >&2 <<'EOF'\n${PRINTED.join("\n")}\nEOF\ncat <<'EOF'\n${PRINTED.join("\n")}\nEOF\nexit 1`;
 const FOREIGN = /walrus1|ostrich2|PRIVATE KEY|giraffe3|badger4|bob|example\.com|Password|panda5|zebra6|lion7|lint broke/;

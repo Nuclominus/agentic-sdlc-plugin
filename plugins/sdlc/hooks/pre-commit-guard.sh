@@ -21,47 +21,62 @@ aws_key='AKIA[0-9A-Z]{16}'
 private_key='-----BEGIN ((RSA|EC|OPENSSH|DSA) )?PRIVATE KEY-----'
 assigned_secret='(api[_-]?key|secret|token|password)["'"'"']?\s*[:=]\s*["'"'"'][A-Za-z0-9+/_=-]{20,}["'"'"']'
 
+# stdin → the number of matching lines; no match is no failure, so pipefail reports the stage that failed.
+count_matches() { tr -d '\0' | { grep -a -c "$@"; [ $? -le 1 ]; }; }
+
+find_hits() {  # $1 = file of object names; adds those that match to $hits, splitting only a list that matches
+  local list oid found count
+  found=$(git --no-replace-objects cat-file --batch --buffer <"$1" |
+    count_matches -Ei -e "$aws_key" -e "$private_key" -e "$assigned_secret") || return 3
+  case "$found" in 0) return 0 ;; [1-9]*) ;; *) return 3 ;; esac
+  count=$(wc -l <"$1") || return 3
+  if [ "$count" -gt 1 ]; then
+    split -a 5 -l $(((count + 7) / 8)) "$1" "$1." || return 3
+    for list in "$1".*; do find_hits "$list" || return 3; done
+    return 0
+  fi
+  IFS= read -r oid <"$1" || return 3
+  found=$(git --no-replace-objects cat-file blob "$oid" | count_matches -E -e "$aws_key" -e "$private_key") || return 3
+  [ "$found" != 0 ] ||
+    found=$(git --no-replace-objects cat-file blob "$oid" | count_matches -Ei -e "$assigned_secret") || return 3
+  case "$found" in 0) ;; [1-9]*) hits="$hits$oid " ;; *) return 3 ;; esac
+}
+
 scan_push() {  # $1 = commit, $2 = remote name, $3 = empty work directory
-  local tmp=$3 commit refs="" oid path record parents code
+  local tmp=$3 commit refs="" known=--remotes oid path record parents list found hits=" "
   local -a part
   unset GREP_OPTIONS
   export LC_ALL=C
   commit=$(git rev-parse --verify -q "$1^{commit}") || return 3
-  mkdir "$tmp/blobs" || return 3
   if [ -n "$2" ]; then
     refs=$(git for-each-ref --count=1 --format='%(refname)' "refs/remotes/$2/") || return 3
   fi
+  [ -z "$refs" ] || known="--remotes=$2"
+  git --no-replace-objects rev-list "$commit" --not "$known" >"$tmp/commits" || return 3
+  git --no-replace-objects diff-tree --stdin --root -r -c --no-renames --no-commit-id --raw --no-abbrev -z \
+    <"$tmp/commits" >"$tmp/raw" || return 3
   # Raw records: a `:` per parent, a mode and an object per version, a status; then the path.
-  if [ -n "$refs" ]; then
-    git --no-replace-objects rev-list "$commit" --not --remotes="$2" >"$tmp/commits" || return 3
-    git --no-replace-objects diff-tree --stdin --root -r -c --no-renames --no-commit-id --raw --no-abbrev -z \
-      <"$tmp/commits" >"$tmp/raw" || return 3
-  else
-    git --no-replace-objects ls-tree -r -z --full-tree "$commit" >"$tmp/tree" || return 3
-    while IFS= read -r -d '' record; do
-      read -r -a part <<<"${record%%$'\t'*}"
-      printf ':0 %s 0 %s A\0%s\0' "${part[0]}" "${part[2]}" "${record#*$'\t'}" || return 3
-    done <"$tmp/tree" >"$tmp/raw"
-  fi
   while IFS= read -r -d '' record; do
     IFS= read -r -d '' path || return 3
     parents=${record%%[!:]*}
     [ -n "$parents" ] || return 3
-    read -r -a part <<<"${record#"$parents"}"
+    part=(${record#"$parents"})
     [ "${#part[@]}" -eq $((2 * ${#parents} + 3)) ] || return 3
     case "${part[${#parents}]}" in 160000 | 000000) continue ;; esac
     oid=${part[2 * ${#parents} + 1]}
-    printf '%s\0%s\0' "$oid" "$path" >>"$tmp/files" || return 3
-    [ -e "$tmp/blobs/$oid" ] && continue
-    git --no-replace-objects cat-file blob "$oid" | tr -d '\0' >"$tmp/blobs/$oid" || return 3
-  done <"$tmp/raw"
-  grep -rlaE -e "$aws_key" -e "$private_key" "$tmp/blobs" >"$tmp/hits"; code=$?
-  [ "$code" -le 1 ] || return 3
-  grep -rlaEi -e "$assigned_secret" "$tmp/blobs" >>"$tmp/hits"; code=$?
-  [ "$code" -le 1 ] || return 3
-  [ -s "$tmp/hits" ] || { printf 'clean'; return 0; }
+    printf '%s\0%s\0' "$oid" "$path" >&3 || return 3
+    printf '%s\n' "$oid" >&4 || return 3
+  done <"$tmp/raw" 3>"$tmp/files" 4>"$tmp/all" || return 3
+  [ -s "$tmp/all" ] || { printf 'clean'; return 0; }
+  sort -u "$tmp/all" >"$tmp/oids" || return 3
+  # `cat-file --batch` exits 0 for a missing object.
+  found=$(git --no-replace-objects cat-file --batch-check='%(objecttype)' <"$tmp/oids" | sort -u) || return 3
+  [ "$found" = blob ] || return 3
+  split -a 5 -l 1000 "$tmp/oids" "$tmp/part." || return 3
+  for list in "$tmp"/part.*; do find_hits "$list" || return 3; done
+  [ "$hits" != " " ] || { printf 'clean'; return 0; }
   while IFS= read -r -d '' oid && IFS= read -r -d '' path; do
-    grep -qxF "$tmp/blobs/$oid" "$tmp/hits" && printf '%s\0' "$path"
+    case "$hits" in *" $oid "*) printf '%s\0' "$path" ;; esac
   done <"$tmp/files"
   return 2
 }
