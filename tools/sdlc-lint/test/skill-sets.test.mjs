@@ -15,7 +15,7 @@ const CORE_ROLES = ["business-analyst", "developer", "reviewer", "security-analy
 function set(overrides = {}) {
   return {
     set: "demo",
-    source: { homepage: "https://example.test", catalog_version: "1", synced_at: "2026-09-28" },
+    source: { homepage: "https://example.test", synced_at: "2026-09-28" },
     categories: {
       ui: { label: "UI", upstream: ["jetpack-compose"], roles: ["developer", "qa-engineer"] },
       security: { label: "Security", upstream: ["security"], roles: ["security-analyst", "developer"] },

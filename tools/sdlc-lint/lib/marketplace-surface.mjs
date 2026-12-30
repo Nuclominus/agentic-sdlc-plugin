@@ -3,7 +3,7 @@
 // (source: git-subdir -> anthropics/claude-plugins-official). Claude Code takes such an entry
 // literally and clones the foreign plugin into OUR namespace, registering it as
 // `<name>@agentic-sdlc` — a second install of a plugin we never authored, shadowing the user's own
-// copy and putting its update path in our hands. Observed live: `superpowers@agentic-sdlc` 6.4.1
+// copy and putting its update path in our hands. Observed live: `superpowers@agentic-sdlc`
 // installed and enabled while `security-guidance` existed twice, once under each marketplace.
 //
 // An optional external dependency belongs in `runtime-dependencies.json` (name + policy +

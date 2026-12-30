@@ -56,7 +56,8 @@ as superpowers. Missing skills are judged per skill:
 
 `/sdlc:doctor` reports the catalog in its own section (from `resolve/cli.mjs deps --json --probe`).
 The section shows:
-- the installed catalog version against the version the matrix was triaged for;
+- the installed catalog version and the commands that bring it to the latest (no version is pinned,
+  [[decisions/ADR-0055-external-plugins-carry-no-version]]);
 - each missing skill, with the roles it costs;
 - the `android` binary and its version;
 - installed copies that no longer match the CLI's local clone (`catalog_dir`,

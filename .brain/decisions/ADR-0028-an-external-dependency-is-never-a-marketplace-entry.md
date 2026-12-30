@@ -22,9 +22,9 @@ entry literally: it clones the foreign repository into **our** namespace and reg
 
 | On disk | What it is |
 |---|---|
-| `plugins/cache/agentic-sdlc/superpowers/6.4.1` (and `6.3.0`) | our clone, registered and enabled as `superpowers@agentic-sdlc` |
-| `plugins/cache/agentic-sdlc/security-guidance/2.0.7` | an orphaned clone of the same mistake |
-| `plugins/cache/claude-plugins-official/security-guidance/2.0.8` | the copy the user actually installed |
+| `plugins/cache/agentic-sdlc/superpowers/<version>` (two of them) | our clone, registered and enabled as `superpowers@agentic-sdlc` |
+| `plugins/cache/agentic-sdlc/security-guidance/<version>` | an orphaned clone of the same mistake |
+| `plugins/cache/claude-plugins-official/security-guidance/<version>` | the copy the user actually installed |
 
 So `security-guidance` existed twice, from two marketplaces, and `superpowers` was installed
 *through* a marketplace that had nothing to do with authoring it. The cost is not disk: it is that
@@ -82,11 +82,10 @@ any entry whose source is not a local `./plugins/<name>` that exists on disk, an
   instead, and it prints the remedy **install-first, uninstall-second**: the other order leaves a
   consumer with no superpowers at all, silently downgrading every `MANDATORY — invoke
   superpowers:*` row to best-effort via `downgradeIfMissing`.
-- The official entry is **SHA-pinned** at obra commit `b36e0829` (v6.3.0) while ours tracked HEAD
-  (6.4.1), so a consumer may step back one minor version. Verified at that pin: all six skills
-  `android-foundation` declares, plus the core's `using-superpowers` and `create-pluguin`'s
-  `writing-skills`, exist — and `>=1.0.0` holds. The only skill 6.4.1 adds is
-  `diagnosing-superpowers`, which this repo references nowhere. Anyone wanting HEAD can add
+- The official entry is **SHA-pinned** at an obra commit while ours tracked HEAD, so a consumer may
+  step back slightly. Verified at that pin: all six skills `android-foundation` declares, plus the
+  core's `using-superpowers` and `create-pluguin`'s `writing-skills`, exist. The only skill HEAD adds
+  is `diagnosing-superpowers`, which this repo references nowhere. Anyone wanting HEAD can add
   `obra/superpowers` and install `superpowers@superpowers-dev`.
 - One id spelling, correct, in one place — replacing three that were each wrong.
 - We lose the one-marketplace install convenience. Consumers now add

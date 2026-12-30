@@ -10,7 +10,7 @@ supersedes: null
 ## Context
 
 Google's Android CLI (`android`) is more than a binary. `android skills` serves a catalog of agent
-skills. On 2026-09-28 it held 25, catalog `1.0.16406183`. The local clone at `~/.android/cli/skills/`
+skills. On 2026-09-28 it held 25. The local clone at `~/.android/cli/skills/`
 is itself a Claude Code marketplace, with plugin `android-skills`. `android skills add` installs
 each skill **bare-named** into the agent's skills directory.
 
@@ -84,6 +84,8 @@ Wiring a 25-skill catalog into ten roles by hand has two failure modes:
   point 5's "audit" half, recorded as [[decisions/ADR-0037-off-matrix-skill-use-is-audited-not-blocked]]).
   #228 (maintainer sync: `tools/sdlc-lint/scripts/skill-sets.mjs diff|refresh|render` and the
   repo command `/android-skills-sync`).
+- Amended by: [[decisions/ADR-0055-external-plugins-carry-no-version]] (the matrix records no catalog
+  version).
 - Relates to: [[decisions/ADR-0021-agents-live-in-the-core-foundations-carry-expertise]],
   [[decisions/ADR-0028-an-external-dependency-is-never-a-marketplace-entry]],
   [[components/android-foundation]]
