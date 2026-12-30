@@ -5,7 +5,8 @@
 // is where a person asks "why, and what do I run?". This module answers that from the same inputs,
 // read-only, and adds what only a diagnosis needs:
 //
-//   - the catalog version installed vs. the version the matrix was triaged against (drift);
+//   - the catalog version installed, and the commands that bring it to the latest (ADR-0055: the
+//     matrix pins no version, so there is nothing to compare it with);
 //   - which ROLES lose what when a skill is missing (a missing mandatory row is the one to fix);
 //   - skills the catalog ships that the matrix has never triaged (`unknown_to_matrix`) and ids
 //     the matrix still names that the catalog no longer ships (`removed_upstream`);
@@ -153,12 +154,13 @@ export function catalogReport({
     });
 
     // The catalog's OWN version file when it declares one: a plugin-route install reports the
-    // plugin's version, which is not the number the matrix was triaged against.
+    // plugin's version, which is not the catalog's.
     const installed = readVersionFile(dep.version_file, env) ?? installedVersions[dep.name] ?? null;
-    const matrix = doc?.source?.catalog_version != null ? String(doc.source.catalog_version) : null;
     const missing = s.missing_skills ?? [];
     const unavailable = s.unavailable_skills ?? missing;
-    const drift = Boolean(installed && matrix && installed !== matrix);
+    // Absent from the local clone means either "outdated clone" or "retired upstream"; only an
+    // update tells them apart, so a skill this project needs always earns the update command.
+    const outdated = upstream !== null && used.some((id) => !(id in upstream));
 
     out.push({
       name: dep.name,
@@ -166,7 +168,8 @@ export function catalogReport({
       status: s.status === "available" ? "available" : "degraded",
       applies_to_project: true,
       skill_set: doc?.set ?? null,
-      version: { installed, matrix, drift },
+      version: installed,
+      latest: dep.update_command ?? [],
       catalog_dir: catalogDir,
       catalog_present: upstream !== null,
       tools,
@@ -183,10 +186,10 @@ export function catalogReport({
         .map(([skill, c]) => ({ skill, roots: c.map((x) => x.dir) })),
       remediation: {
         install: missing.length ? (dep.install_command ?? []) : [],
-        update: drift || stale.length ? (dep.update_command ?? []) : [],
+        update: stale.length || outdated ? (dep.update_command ?? []) : [],
         alt_install: missing.length ? (dep.alt_install_command ?? []) : [],
         rematrix: upstream && (Object.keys(upstream).some((id) => !known.has(id)) || [...known].some((id) => !(id in upstream)))
-          ? "The catalog and the matrix disagree on which skills exist — the plugin's maintainers re-triage the skill set; nothing to run locally."
+          ? "The catalog and the matrix disagree on which skills exist. Update the catalog first; if they still disagree, the plugin's maintainers re-triage the skill set."
           : null,
       },
     });
@@ -204,8 +207,7 @@ export function renderCatalogReport(reports) {
       continue;
     }
     const mark = r.status === "available" ? "✅ available" : "⚠️ degraded";
-    lines.push(`  ${r.name} ${r.version.installed ?? "not installed"} [policy=${r.policy}] — ${mark}`);
-    lines.push(`    matrix: ${r.skill_set ?? "?"} triaged against ${r.version.matrix ?? "?"}${r.version.drift ? " (⚠️ catalog has moved — re-triage owed)" : ""}`);
+    lines.push(`  ${r.name} ${r.version ?? "not installed"} [policy=${r.policy}] — ${mark}`);
     lines.push(`    skills: ${r.applicable} needed in this project of ${r.assigned} assigned${r.gated_off.length ? ` (gated off here: ${r.gated_off.join(", ")})` : ""}`);
     for (const t of r.tools) {
       lines.push(`    tool ${t.name}: ${t.path ? `${t.version ?? t.path}` : "❌ not on PATH"} — needed by ${t.required_by.join(", ")}`);
@@ -225,6 +227,7 @@ export function renderCatalogReport(reports) {
       for (const c of cmds) lines.push(`      ${c}`);
       if (r.remediation.alt_install.length) lines.push(`      (or: ${r.remediation.alt_install.join(" && ")})`);
     }
+    if (r.latest.length && !r.remediation.update.length) lines.push(`    update to latest: ${r.latest.join(" && ")}`);
   }
   return lines.join("\n");
 }

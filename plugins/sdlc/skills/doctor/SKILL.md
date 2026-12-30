@@ -60,9 +60,8 @@ nothing. Doctor finds those, shows them, and rewrites/moves them **only after yo
    (`status: "not_applicable"`) belongs to a foundation that does not detect this project — print
    its one line and nothing else; it is not a problem to fix. Otherwise the fields mean:
 
-   - `version.installed` / `version.matrix` / `version.drift` — the catalog on this machine vs. the
-     version the plugin's matrix was triaged against. Drift is the maintainers' cue, not the user's
-     fault; say so.
+   - `version` — the catalog installed on this machine (`null` when unknown). The plugin pins no
+     version (ADR-0055); `latest` holds the commands that bring the install to the latest catalog.
    - `applicable` of `assigned`, `gated_off[]` — skills this project needs vs. the matrix total; a
      gated-off skill (no CameraX → no `camerax`) is **not** missing and must not be reported as such.
    - `assigned_missing[] = {skill, roles[{role, policy}]}` — **lead with any row whose policy is
@@ -75,8 +74,9 @@ nothing. Doctor finds those, shows them, and rewrites/moves them **only after yo
      they do not follow a catalog update); `duplicate_roots[]` — the same bare id installed in more
      than one place, where the host may load either.
    - `unknown_to_matrix[]` / `removed_upstream[]` — catalog skills no role receives yet, and matrix
-     ids the catalog no longer ships. Informational: `remediation.rematrix` explains that the
-     plugin's maintainers re-triage; there is nothing for the user to run.
+     ids absent from the local catalog. The local catalog may simply be old: when this project needs
+     an absent skill, `remediation.update` is filled — print it. If they still disagree after an
+     update, the plugin's maintainers re-triage (`remediation.rematrix`).
    - `remediation.install` / `.update` / `.alt_install` — print these verbatim as the fix. Never run
      them: installing is the user's call.
 
@@ -230,11 +230,11 @@ nothing. Doctor finds those, shows them, and rewrites/moves them **only after yo
 🩺 SDLC Doctor
 
 Dependencies (from runtime-dependencies.json):
-  superpowers >=1.0.0 [policy=warn]
+  superpowers [policy=warn]
     status: ✅ available
     skills: test-driven-development, verification-before-completion
 
-  acme-internal >=2.0.0 [policy=block]
+  acme-internal [policy=block]
     status: ❌ missing
     missing skills: code-style, internal-api-style
     install:
@@ -242,10 +242,9 @@ Dependencies (from runtime-dependencies.json):
       /plugin install acme-internal@acme-internal-tools
 
 Skill catalogs:
-  android-skills 1.0.16406183 [policy=warn] — ⚠️ degraded
-    matrix: android-skills triaged against 1.0.16406183
+  android-skills <installed version> [policy=warn] — ⚠️ degraded
     skills: 13 needed in this project of 25 assigned (gated off here: camerax, wear-compose-m3, …)
-    tool android: 1.0.16406183 — needed by android-cli
+    tool android: <installed version> — needed by android-cli
     ❌ missing android-permissions-security — developer, security-analyst (MANDATORY)
     ❌ missing r8-analyzer — devops, security-analyst
     ⚠️ stale: android-cli at {CONFIG_DIR}/skills/android-cli differs from the catalog copy
@@ -327,10 +326,11 @@ never silently omit a section.
       "policy": "warn",
       "status": "degraded",
       "skill_set": "android-skills",
-      "version": { "installed": "1.0.16406183", "matrix": "1.0.16406183", "drift": false },
+      "version": "<installed version>",
+      "latest": ["android update", "android skills update --all"],
       "catalog_dir": "/home/me/.android/cli/skills",
       "catalog_present": true,
-      "tools": [{ "name": "android", "path": "/usr/local/bin/android", "version": "1.0.16406183", "required_by": ["android-cli"] }],
+      "tools": [{ "name": "android", "path": "/usr/local/bin/android", "version": "<installed version>", "required_by": ["android-cli"] }],
       "assigned": 25,
       "applicable": 13,
       "gated_off": ["camerax", "wear-compose-m3"],

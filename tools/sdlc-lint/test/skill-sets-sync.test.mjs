@@ -20,7 +20,6 @@ const MATRIX = [
   "set: cat",
   "source:",
   "  homepage: h",
-  '  catalog_version: "1.0.1"',
   '  synced_at: "2026-09-28"',
   "",
   "categories:",
@@ -65,12 +64,11 @@ function skill(root, path, { updated, description = "Does a thing. Use when X." 
     `---\nname: ${path.split("/").pop()}\ndescription: ${description}\n${updated ? `metadata:\n  last-updated: '${updated}'\n` : ""}---\n# body\n`);
 }
 
-/** Upstream moved on: sec re-dated, bill relocated, gone removed, fresh added, version bumped. */
+/** Upstream moved on: sec re-dated, bill relocated, gone removed, fresh added. */
 function catalog(dir, { marketplace = true } = {}) {
   skill(dir, "security/sec", { updated: "2026-10-02" });
   skill(dir, "play/bill", { updated: "2026-09-05" });
   skill(dir, "play/fresh", { updated: "2026-10-01", description: "Integrate the Fresh API to verify things. Use when adding it." });
-  writeFileSync(join(dir, "version"), "1.0.2\n");
   if (marketplace) {
     mkdirSync(join(dir, ".claude-plugin"), { recursive: true });
     writeFileSync(join(dir, ".claude-plugin", "marketplace.json"), JSON.stringify({ plugins: [{ skills: ["./security/sec", "./play/bill", "./play/fresh/"] }] }));
@@ -80,22 +78,20 @@ function catalog(dir, { marketplace = true } = {}) {
 
 const scratch = () => mkdtempSync(join(tmpdir(), "sdlc-skillsync-"));
 
-test("readCatalog: marketplace paths, frontmatter date and description, version file; walk as fallback", () => {
+test("readCatalog: marketplace paths, frontmatter date and description; walk as fallback", () => {
   const dir = scratch();
   try {
     const c = readCatalog(catalog(join(dir, "c")));
-    assert.equal(c.version, "1.0.2");
     assert.deepEqual(Object.keys(c.skills), ["bill", "fresh", "sec"]);
     assert.deepEqual(c.skills.sec, { upstream_path: "security/sec", updated: "2026-10-02", description: "Does a thing. Use when X." });
-    const walked = readCatalog(catalog(join(dir, "w"), { marketplace: false }), { version: "9" });
+    const walked = readCatalog(catalog(join(dir, "w"), { marketplace: false }));
     assert.deepEqual(Object.keys(walked.skills).sort(), ["bill", "fresh", "sec"]);
-    assert.equal(walked.version, "9", "an explicit --version wins over the file");
     mkdirSync(join(dir, "empty"));
     assert.throws(() => readCatalog(join(dir, "empty")), /holds no skills/, "an empty catalog is not 'everything was removed'");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("diffCatalog: added, removed, moved, re-dated, and the version", () => {
+test("diffCatalog: added, removed, moved and re-dated", () => {
   const dir = scratch();
   try {
     const d = diffCatalog(YAML.parse(MATRIX), readCatalog(catalog(dir)));
@@ -104,7 +100,6 @@ test("diffCatalog: added, removed, moved, re-dated, and the version", () => {
     assert.deepEqual(d.retired, ["gone"], "gone upstream but already kept unassigned: settled");
     assert.deepEqual(d.moved, [{ id: "bill", from: "play/old/bill", to: "play/bill" }]);
     assert.deepEqual(d.updated, [{ id: "bill", from: null, to: "2026-09-05" }, { id: "sec", from: "2026-09-01", to: "2026-10-02" }]);
-    assert.deepEqual(d.catalog_version, { matrix: "1.0.1", catalog: "1.0.2", changed: true, unknown: false });
     assert.equal(d.in_sync, false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -116,9 +111,9 @@ test("applyRefresh: touches only the owned lines, appends TRIAGE, never deletes 
     const before = MATRIX.split("\n"), after = text.split("\n");
     const changed = before.filter((l) => !after.includes(l));
     assert.deepEqual(changed, [
-      '  catalog_version: "1.0.1"', '  synced_at: "2026-09-28"', '    upstream_updated: "2026-09-01"', "    upstream_path: play/old/bill",
-    ], "exactly four lines replaced — flow maps, comments and the header are byte-identical");
-    assert.ok(after.includes('  catalog_version: "1.0.2"') && after.includes('  synced_at: "2026-10-03"'));
+      '  synced_at: "2026-09-28"', '    upstream_updated: "2026-09-01"', "    upstream_path: play/old/bill",
+    ], "exactly three lines replaced — flow maps, comments and the header are byte-identical");
+    assert.ok(after.includes('  synced_at: "2026-10-03"'));
     const bill = after.indexOf("  - id: bill");
     assert.deepEqual(after.slice(bill + 1, bill + 3), ["    upstream_path: play/bill", '    upstream_updated: "2026-09-05"'],
       "a missing upstream_updated is inserted right after upstream_path");
@@ -129,7 +124,7 @@ test("applyRefresh: touches only the owned lines, appends TRIAGE, never deletes 
     assert.deepEqual(fresh, {
       id: "fresh", upstream_path: "play/fresh", upstream_updated: "2026-10-01", category: "play-a",
       summary: "Integrate the Fresh API to verify things",
-      unassigned: "TRIAGE — new in 1.0.2; upstream 'play' fits play-a | play-b — pick one",
+      unassigned: "TRIAGE — new at sync 2026-10-03; upstream 'play' fits play-a | play-b — pick one",
     });
     const errs = validateSkillSet(doc, { coreRoles: ["developer", "business-analyst", "security-analyst"] });
     assert.ok(errs.some((e) => /fresh/.test(e) && /TRIAGE/.test(e)), "lint refuses the sync until the new skill is triaged");
@@ -169,7 +164,7 @@ test("CLI: diff --exit-code signals drift; refresh writes; the live matrix is in
     assert.equal(JSON.parse(d.stdout).removed[0], "dropped");
     const r = run("refresh", "--today", "2026-10-03");
     assert.equal(r.status, 0);
-    assert.match(readFileSync(join(repo, "sets", "cat.yaml"), "utf8"), /TRIAGE — new in 1\.0\.2/);
+    assert.match(readFileSync(join(repo, "sets", "cat.yaml"), "utf8"), /TRIAGE — new at sync 2026-10-03/);
     assert.match(r.stdout, /1 skill\(s\) appended as TRIAGE/);
     assert.equal(spawnSync(process.execPath, [SCRIPT, "bogus"], { encoding: "utf8" }).status, 2);
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -184,7 +179,7 @@ test("a row kept unassigned after upstream dropped it does not hold the matrix o
     // Resolve everything the way the command would: refresh, triage `fresh`, keep `dropped` unassigned.
     const refreshed = applyRefresh(MATRIX, c, { today: "2026-10-03" }).text
       .replace(/unassigned: "TRIAGE[^"]*"/, 'unassigned: "not for this marketplace"')
-      .replace("    roles:\n      developer: { when: when dropping }", '    unassigned: "gone upstream in 1.0.2"');
+      .replace("    roles:\n      developer: { when: when dropping }", '    unassigned: "gone upstream"');
     const d = diffCatalog(YAML.parse(refreshed), c);
     assert.deepEqual(d.retired, ["dropped", "gone"]);
     assert.equal(d.in_sync, true, "settled rows are not drift");
@@ -192,13 +187,15 @@ test("a row kept unassigned after upstream dropped it does not hold the matrix o
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("refresh refuses a catalog without a version rather than move synced_at alone", () => {
+test("a newer catalog version with the same skills is in sync — only content is compared", () => {
   const dir = scratch();
   try {
-    const c = { ...readCatalog(catalog(dir)), version: null };
-    const d = diffCatalog(YAML.parse(MATRIX), c);
-    assert.equal(d.catalog_version.unknown, true);
-    assert.throws(() => applyRefresh(MATRIX, c, { today: "2026-10-03" }), /no version .* pass --version/);
+    const cat = join(dir, "c");
+    skill(cat, "security/sec", { updated: "2026-09-01" });
+    writeFileSync(join(cat, "version"), "99.0.0\n");
+    const doc = YAML.parse(MATRIX);
+    doc.skills = doc.skills.filter((s) => s.id === "sec");
+    assert.equal(diffCatalog(doc, readCatalog(cat)).in_sync, true);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

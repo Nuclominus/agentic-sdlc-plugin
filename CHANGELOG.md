@@ -4,13 +4,23 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 ## [Unreleased]
 
-`sdlc` `3.9.1` → `3.10.0`.
+`sdlc` `3.9.1` → `3.10.0`, `android-foundation` `3.5.1` → `3.5.2`.
 
 ### Added
 
 - `/sdlc:doctor` checks that the `jq` the plugins' hooks call can actually run. A `jq` that is missing
   or built for another CPU made most guard hooks skip their check without a message; the doctor now
   names the affected hooks and the fix. In its JSON this is `hook_tools`. The hooks are unchanged.
+
+### Changed
+
+- **External plugins and skill catalogs carry no version** (ADR-0055). The Android skill matrix no
+  longer records the catalog version it was triaged against, and the superpowers entries drop their
+  version range, which was printed but never enforced. Installs follow the latest release.
+- `/sdlc:doctor` shows the installed catalog version and the commands that bring it to the latest,
+  instead of comparing it with the matrix. In its JSON, `skill_catalogs[].version` is now a string
+  and `latest` is new.
+- The dependency preflight prints the installed version of every plugin.
 
 ## [4.8.0] — 2026-12-24
 

@@ -1,6 +1,6 @@
 ---
 description: Re-sync the Android CLI skill matrix with Google's upstream catalog — refresh upstream metadata, triage new skills with the maintainer's approval, regenerate the tables, and open a PR. Repo-maintainer command; not shipped in any plugin.
-argument-hint: "[--catalog <dir>] [--version <v>]"
+argument-hint: "[--catalog <dir>]"
 ---
 
 # /android-skills-sync
@@ -24,23 +24,21 @@ an unfinished sync cannot merge.
 1. **Get a current catalog.** Pick ONE source and say which you used:
    - **The CLI's clone** (default, `~/.android/cli/skills`). Measured 2026-09-29: `android skills
      list|find|--help` do NOT refresh it; the clone moves with the CLI itself. `android update`
-     upgrades the CLI binary, so **ask before running it**. Then read `~/.android/cli/skills/version`.
+     upgrades the CLI binary, so **ask before running it**.
    - **A fresh checkout** (no CLI needed, no machine state changed):
      `git clone --depth 1 https://github.com/android/skills "$TMPDIR/android-skills"`, and pass
-     `--catalog "$TMPDIR/android-skills"`. A checkout has no `version` file, so also pass
-     `--version <short sha or the CLI's version>`.
+     `--catalog "$TMPDIR/android-skills"`. This is always the latest catalog.
    - `$ARGUMENTS`, when given, is passed through to steps 2–3 unchanged.
 
 2. **Diff.** `node tools/sdlc-lint/scripts/skill-sets.mjs diff $ARGUMENTS`.
    If it prints `in sync`, stop: there is nothing to do.
 
 3. **Refresh.** `node tools/sdlc-lint/scripts/skill-sets.mjs refresh $ARGUMENTS`.
-   It rewrites only the lines it owns (`source.catalog_version`, `synced_at`, each
+   It rewrites only the lines it owns (`source.synced_at`, each
    `upstream_path` / `upstream_updated`) and appends new skills as TRIAGE. `git diff` the YAML and
-   show the user the result. It **refuses** (exit 1, nothing written) in two cases — report them,
-   do not work around them: the catalog has no version (pass `--version`), or upstream ships two
+   show the user the result. It **refuses** (exit 1, nothing written) when upstream ships two
    skills under one directory name (`✗ <id> shipped at A AND B` — they install to one directory;
-   that is upstream's to fix). A row gone upstream that is already `unassigned` shows as `·`
+   that is upstream's to fix) — report it, do not work around it. A row gone upstream that is already `unassigned` shows as `·`
    (settled) and needs nothing.
 
 4. **Triage — one decision per skill, each approved.** For every entry the diff listed:
@@ -67,8 +65,8 @@ an unfinished sync cannot merge.
 6. **Version and changelog.** Bump `android-foundation` by a patch in
    `plugins/android-foundation/.claude-plugin/plugin.json` (marketplace entries carry no
    per-plugin version; the marketplace version moves only with `/release`). Add a
-   CHANGELOG `[Unreleased]` line naming the catalog version and each skill added, removed or
-   re-scoped.
+   CHANGELOG `[Unreleased]` line naming each skill added, removed or re-scoped, never a
+   catalog version (ADR-0055).
 
 7. **Optionally update this machine.** Offer `android skills update --all` (or `android skills add
    <id> --agent=claude-code` for a new skill) so the maintainer's own install matches the matrix.
