@@ -51,7 +51,7 @@ in [[planning/f2-small-fix-triage]].
     unresolved entry, or history that could not be read, asks the user; a headless run stops.
 11. Agents never rewrite history. The developer may classify an entry as `harmless` or `real`; only
     `harmless` or the user's approval clears it.
-12. The git work of the documentation phase is code, not prose (`run/publish.mjs`: `leftovers`,
+12. Outside docs repo mode, the git work of the documentation phase is code, not prose (`run/publish.mjs`: `leftovers`,
     `push-branch`, `pr-body`). It commits only files that a phase report or the phase's own list
     names, refuses base branches, and updates an open pull request instead of creating a second one.
 13. Output of hooks and remotes is never printed. A failure shows the step, the exit code and git's
@@ -72,11 +72,11 @@ in [[planning/f2-small-fix-triage]].
 
 ## Consequences
 
-A small fix with a known cause runs six phases instead of the full pipeline, and skips security at no
-cost when the diff kept the promise. The doubtful cases cost an extra security run, by design.
+`quick-fix` has six phases. When the diff kept the promise, security is skipped at no cost, and
+remediation with it, so four run: development, review, QA and documentation. The doubtful cases cost an extra security run, by design.
 
-Existing recipes keep their phases and selection. Their documentation phase now commits leftover
-files, guards the base branch and updates an open pull request.
+Existing recipes keep their phases and selection. Outside docs repo mode, their documentation phase now
+commits leftover files, guards the base branch and updates an open pull request.
 
 Known limits:
 
@@ -93,7 +93,10 @@ Known limits:
   leftover code counts as already there.
 - A user's edit in a file that a phase report names is committed with it. Every committed path is
   printed.
-- Docs repo mode follows the output rule by instruction only. With only the GitHub MCP tool, an
+- Docs repo mode does not use the commands of decision 12. It commits the docs worktree with
+  `git add -A`, runs a plain `git push` and regenerates the whole pull request text. There the output
+  rule and the base-branch rule are instructions only. The push check of decision 10 still applies.
+- With only the GitHub MCP tool, an
   existing pull request is not updated.
 - A misspelt recipe name in `scope_limits` is ignored silently, and `"*"` is not supported.
 - No pipeline run by a model has exercised the new instructions yet. The paid evaluation is owed.

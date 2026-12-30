@@ -312,7 +312,7 @@ no such phase, they are pointed at `_brief.md`, and the **Expected** lines are t
 criteria. If the branch already has an open pull request, the documentation phase updates it instead
 of trying to create a second one. This holds in every recipe.
 
-The same phase now does its git work through tested commands, because the edge cases failed where only
+Outside docs repo mode, the same phase now does its git work through tested commands, because the edge cases failed where only
 prose described them:
 
 - `run/cli.mjs leftovers` commits the files the run left uncommitted, but only those a phase report or
@@ -320,6 +320,9 @@ prose described them:
 - `run/cli.mjs push-branch` pushes without force and never to a base branch.
 - `run/cli.mjs pr-body` replaces this run's section of the description and keeps every other byte.
 - Output of hooks and remotes is never shown: only the step, the exit code and git's push status.
+
+Docs repo mode keeps its own steps: `git add -A` in the docs worktree, a plain `git push`, and a pull
+request text regenerated from all runs. It follows the output rule by instruction only.
 
 ### 9. Telemetry _(PR-3)_
 

@@ -103,7 +103,7 @@ changed since its start and scans it for secret words, and security is skipped o
 `run_security: false`. The same command checks the run's commits before the push. Limits come from the
 recipe's `scope`, overridden by `scope_limits`; `sensitive_paths` adds patterns.
 
-In every recipe the documentation phase does its git work through `run/cli.mjs leftovers`,
+Outside docs repo mode, the documentation phase of every recipe does its git work through `run/cli.mjs leftovers`,
 `push-branch` and `pr-body`: it commits only named files, never touches a base branch, updates an
 open pull request in place, and prints no hook or remote output.
 

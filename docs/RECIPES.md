@@ -136,14 +136,34 @@ security runs. To change the limits, see
 
 **When the run stops.**
 
-- **The change is over the limits.** You choose to continue, with security, or to stop. A headless run
-  stops, unless its policy sets `on_cap: continue`.
-- **Before the push,** a commit of the run holds a secret word that a later commit removed, or a part
-  of the history could not be read. A push would publish it, so you are asked; a headless run stops
-  and pushes nothing. A harmless word can cause this too. If the key is real and was already pushed,
+- **The change is over the limits.** The policy's `on_cap` decides. `ask` (the default) lets you
+  continue or stop, and a headless run stops. `abort` always stops. `continue` goes on. Going on
+  always runs security.
+- **Before the push,** a commit of the run added a line with a secret word that the security review did
+  not see, or a part of the history could not be read. Such a line may have been removed by a later
+  commit, committed after the check, or lay uncommitted in your tree before the run and was committed
+  by it. A push would publish it, so you are asked; a headless run stops and pushes nothing. A
+  harmless word can cause this too. If the key is real and was already pushed,
   rotate it. Removing it from the branch history is up to you: agents never rewrite history.
 
-The scan finds words, not values: a key on a line without such a word is not noticed.
+**What the check does not see.**
+
+- A key on a line without one of the secret words: the scan finds words, not values.
+- Commit messages, commits you had not pushed before the run, new files that git ignores, and the run's
+  own `docs/plans` and `.sdlc`.
+- Work that a later commit of the run reverted does not count for size or sensitive paths. Secret words
+  in it are still found.
+- If an attempt finished no phase and you start again without `--resume`, the code it left counts as
+  already there. Use `--resume` to keep the original starting point.
+
+## What the documentation phase commits and pushes
+
+In every recipe with a `documentation` phase, that phase commits files the run left uncommitted, pushes
+the branch and creates or updates the pull request. It commits only files that a phase report names or
+that it edited itself. If you changed one of those files too, your edit is committed with it. The
+`COMMITTED` and `LEFT_UNCOMMITTED` lines, printed after the phase and in the final summary, list what
+was committed and what was left. It never pushes to a base branch. Docs repo mode has
+[its own steps](CONFIGURATION.md#docs-repository-and-worktrees).
 
 ## Automatic workflow selection
 

@@ -15,7 +15,8 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
   `--workflow=NAME`; `--no-auto-workflow` turns it off. A resumed run with triage keeps its recipe.
 - **Core recipe `quick-fix`**: development in one pass without plan approval, review, QA, then
   security only when the finished change is over 5 files or 200 lines, touches a sensitive path, adds a
-  line with a secret word, or cannot be measured. `fix-batch` is reserved and not available yet.
+  line with a secret word, or cannot be measured. Self-healing compares the one-pass development with
+  the commit it started from, so files it already committed count as its own. `fix-batch` is reserved and not available yet.
 - Recipe fields `scope: {max_files, max_loc}`, `gate: {scope: true}` and `plan: false`.
 - `.sdlc/sdlc.local.yaml` keys `scope_limits` (limits per recipe) and `sensitive_paths` (extra
   patterns). A foundation manifest may ship `sensitive_paths`; `android-foundation` adds the manifest,
@@ -30,7 +31,8 @@ These apply to existing recipes too; their phases and selection stay the same. T
 the documentation phase describe runs outside docs repo mode, which keeps its own PR steps.
 
 - The documentation phase updates the branch's open pull request instead of trying to create a second
-  one: it adds or replaces this run's section and leaves the rest of the text as it was.
+  one: it adds or replaces this run's section, leaves the rest of the text as it was, and posts one
+  comment per run with that run's summary.
 - The documentation phase commits files the run left uncommitted, but only those a phase report or its
   own list names. It prints every committed path and lists what it left.
 - The documentation phase never commits or pushes to a base branch, and never prints the output of a git hook or remote:
@@ -45,8 +47,6 @@ the documentation phase describe runs outside docs repo mode, which keeps its ow
 
 - When a skip-rule dropped `security`, its secret-scan instruction replaced the development text that
   the foundation, its frameworks and `extra_phase_prompts` had supplied. The two are now joined.
-- Self-healing compares a one-pass development phase (`plan: false`) with the commit it started from,
-  so files that phase already committed count as its own.
 
 ## [4.8.0] — 2026-12-24
 
