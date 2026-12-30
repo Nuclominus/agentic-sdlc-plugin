@@ -2,6 +2,7 @@
 
 > One note per architecture decision. Newest first.
 
+- [[decisions/ADR-0056-a-fix-brief-carries-its-triage]]
 - [[decisions/ADR-0054-runs-are-priced-at-current-published-rates]]
 - [[decisions/ADR-0053-tiers-move-to-opus-5-6-sonnet-5-6-fable-5-2]]
 - [[decisions/ADR-0052-a-mandatory-verification-skill-needs-a-check-to-run]]

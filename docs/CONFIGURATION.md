@@ -52,6 +52,32 @@ extensions:                       # Project Extension Manifest — per-agent Ski
       policy: mandatory             # mandatory | recommended (default)
 ```
 
+## Small-fix limits (`scope_limits:`, `sensitive_paths:`)
+
+`quick-fix` skips the security review when the finished change is small and safe (see
+[Small fixes](RECIPES.md#small-fixes-triage-in-the-brief)). Two keys adjust that check:
+
+```yaml
+scope_limits:
+  quick-fix: { max_files: 8, max_loc: 300 }   # shipped: 5 files, 200 lines, tests included
+
+sensitive_paths:                              # added to the built-in list
+  - '/checkout/'
+  - 'src/main/.*Pricing'
+```
+
+- A limit you leave out keeps the recipe's value; `null` removes it. An invalid value is warned about
+  and ignored. The run prints the limits in force.
+- Use the exact recipe name. A misspelt name is ignored without a warning, and `"*"` is not supported.
+  Only a recipe with a scope check uses limits; today that is `quick-fix`.
+- `sensitive_paths` are regular expressions, matched case-insensitively anywhere in the path from the
+  repository root. A match always runs security, whatever the limits.
+- The built-in list is `auth`, `password`, `crypt`, `secret`, `token`, `jwt`, `session`, `billing`,
+  `payment`, `purchase`, `subscription`, `permission`, `consent`, `migration`. Android adds
+  `AndroidManifest.xml`, `network_security_config`, `proguard`, `consumer-rules` and `*.keystore`. You
+  can add patterns but not remove these.
+- A resumed run keeps the limits and patterns it started with.
+
 ## Orchestration policy (`active_policy:`)
 
 A recipe decides *which* phases run. A **policy** decides *how control passes between them*:
@@ -458,7 +484,8 @@ A typo used to be ignored in complete silence, which is how a dead `frameworks:`
 honoured for seven releases. The supported set is exactly: `active_policy`, `active_workflow`,
 `base_branch`, `convention_skills_extra`, `cost_caps`, `default_variant`, `docs_repo`,
 `extensions`, `extra_phase_prompts`, `frameworks`, `heal_checks`, `landing`, `phase_command_overrides`,
-`post_pipeline_checks`, `runs_archive`, `runs_archive_max_file_mb`, `skip_phases`, `worktrees_dir`.
+`post_pipeline_checks`, `runs_archive`, `runs_archive_max_file_mb`, `scope_limits`, `sensitive_paths`,
+`skip_phases`, `worktrees_dir`.
 
 [#197]: https://github.com/Nuclominus/agentic-sdlc-pluguin/issues/197
 

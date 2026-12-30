@@ -136,6 +136,7 @@ these were added. Project-local recipes under `.sdlc/sdlc-workflows/` may still 
 | `analysis` | $4.25 | `default` | $12.75 |
 | `debug` | $9.00 | `android-bugfix` | $12.75 |
 | `bugfix` / `refactor` | $9.00 | `android-feature` | $16.50 |
+| `quick-fix` | $13.25 | | |
 
 All are derived the same way: **sum of measured per-phase p90 × 1.2, rounded up to the next $0.25**,
 from 56 transcript-priced phases across 10 real runs. Each recipe's YAML carries its own arithmetic

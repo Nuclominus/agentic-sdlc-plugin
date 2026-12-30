@@ -127,6 +127,8 @@ materially with no regression in the eventual review/test verdict; the summariza
 cheap (Haiku-tiered). May warrant an ADR (changes the review-loop contract).
 
 ### E8 — Micro-task batching (shared session for 3–5 bugfixes) *(feature; from plan §1.3)*
+> Superseded design: `fix-batch`, PR-2 of [[planning/f2-small-fix-triage]]. `/sdlc:batch` is broken (K3-c), so it is not the base.
+
 Extend the existing `/sdlc:batch` parallel command with a mode that **auto-groups 3–5 trivial
 bugfixes into a single agent session**, so project context (system prompt + Second Brain load +
 framework rules) is initialized once and its cost amortized across every resolved ticket instead of
@@ -150,6 +152,8 @@ workflow recipe expressing `Dev ∥ QA` after BA; measured wall-clock reduction 
 feature with review/test verdicts unchanged. Likely needs an ADR (new concurrency contract).
 
 ### F2 — Fast-track bugfix DAG (LOC-gated) *(from plan §2.2)*
+> Superseded design: [[planning/f2-small-fix-triage]] and [[decisions/ADR-0056-a-fix-brief-carries-its-triage]]. PR-1 implemented; PR-2 and PR-3 owed.
+
 An ultra-short micro-fix recipe that trims the pipeline DAG for trivial changes. The orchestrator
 uses telemetry (`/sdlc:doctor`, `LOC_TOUCHED`) to classify a change and, when
 `LOC_TOUCHED < 20 AND NO_ARCHITECTURE_CHANGES`, bypasses the heavy analytical phases and runs
