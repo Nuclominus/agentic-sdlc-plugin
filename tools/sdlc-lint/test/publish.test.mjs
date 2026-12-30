@@ -563,28 +563,140 @@ test("a first push scans every new commit: no tracking refs at all", () => {
   refusedFor(leaky, leaky.push(), "gone.txt");
 });
 
-test("a first push scans every new commit: a fork that was never fetched, or a separate push address", () => {
-  const setups = [
-    (w, fork) => { w.git("remote", "add", "fork", fork); w.git("config", "remote.pushDefault", "fork"); },
-    (w, fork) => w.git("remote", "set-url", "--push", "origin", fork),
-    (w, fork) => w.git("config", "remote.pushDefault", fork),
-  ];
-  for (const setup of setups) {
-    const w = world({ files: { "old.txt": `${KEY}\n` } });
-    const fork = bareRepo(w, "fork.git");
-    setup(w, fork);
-    w.write("gone.txt", `${KEY}\n`);
-    w.git("add", "gone.txt");
-    w.git("commit", "-qm", "c");
-    undo(w, "gone.txt");
+const add = (w, path, text) => { w.write(path, text); w.git("add", path); w.git("commit", "-qm", "c"); };
+const setRef = (repo, ref, id) => execFileSync("git", ["update-ref", ref, id], { cwd: repo, env: ENV });
+
+/** Each: a key the origin has, or had, and a target that lacks it. Returns the target. */
+const UNSCANNED = {
+  "a second, empty remote": (w) => { const t = bareRepo(w, "t.git"); w.git("remote", "add", "public", t); w.git("config", "remote.pushDefault", "public"); return t; },
+  "an address as the push target": (w) => { const t = bareRepo(w, "t.git"); w.git("config", "remote.pushDefault", t); return t; },
+  "a separate push address": (w) => { const t = bareRepo(w, "t.git"); w.git("remote", "set-url", "--push", "origin", t); return t; },
+  "two push addresses, the second behind": (w) => {
+    const t = bareRepo(w, "t.git");
+    for (const url of [join(w.top, "origin.git"), t]) w.git("remote", "set-url", "--add", "--push", "origin", url);
+    return t;
+  },
+  "two push addresses, the first behind": (w) => {
+    const t = bareRepo(w, "t.git");
+    for (const url of [t, join(w.top, "origin.git")]) w.git("remote", "set-url", "--add", "--push", "origin", url);
+    return t;
+  },
+  "a changed remote address with stale refs": (w) => { const t = bareRepo(w, "t.git"); w.git("remote", "set-url", "origin", t); return t; },
+  "a remote named like a ref of origin": (w) => {
+    const t = bareRepo(w, "t.git");
+    w.git("config", "remote.origin/fork.url", t);
+    w.git("config", "remote.origin/fork.fetch", "+refs/heads/*:refs/remotes/origin/fork/*");
+    w.git("update-ref", "refs/remotes/origin/fork/main", "main");
+    w.git("config", "remote.pushDefault", "origin/fork");
+    return t;
+  },
+  "a target that was reset": (w) => { const t = join(w.top, "origin.git"); setRef(t, "refs/heads/main", w.git("rev-parse", "main~2").trim()); return t; },
+  "an address that is rewritten only for a push": (w) => {
+    const t = bareRepo(w, "t.git");
+    w.git("config", `url.${t}.pushInsteadOf`, join(w.top, "origin.git"));
+    w.git("config", "remote.pushDefault", join(w.top, "origin.git"));
+    return t;
+  },
+  "a push address that another rule would rewrite again": (w) => {
+    const t = bareRepo(w, "t.git");
+    w.git("config", `url.${t}.pushInsteadOf`, "alias:x");
+    w.git("config", `url.${join(w.top, "origin.")}.insteadOf`, join(w.top, "t."));
+    w.git("remote", "set-url", "origin", "alias:x");
+    return t;
+  },
+};
+for (const [name, setup] of Object.entries(UNSCANNED)) {
+  test(`the push target says which commits it has: ${name}`, () => {
+    const w = world({ branch: "main" });
+    add(w, "private.txt", `${KEY}\n`);
+    undo(w, "private.txt");
+    w.git("push", "-q", "origin", "main");
+    w.git("checkout", "-qb", "fix");
+    const target = setup(w);
+    const before = refsOf(target);
     const r = w.push();
-    refusedFor(w, r, "gone.txt");
-    assert.doesNotMatch(r.error, /old\.txt/, "origin already has it");
-    assert.equal(refsOf(fork), "");
-    w.git("reset", "-q", "--hard", "main");
-    assert.equal(w.push().code, 0, "a clean first push goes out");
-    assert.equal(refsOf(fork), "refs/heads/fix");
+    refusedFor(w, r, "private.txt");
+    assert.equal(refsOf(target), before);
+    assert.ok(!JSON.stringify(r).includes(w.top), "no address is shown");
+  });
+}
+
+test("a fork that has the upstream history with an old example key gets the new commits", () => {
+  const w = world({ files: { "example.txt": `${KEY}\n` } });
+  const fork = bareRepo(w, "fork.git");
+  w.git("push", "-q", fork, "main");
+  w.git("remote", "add", "fork", fork);
+  w.git("config", "remote.pushDefault", "fork");
+  add(w, "a.txt", "fine\n");
+  assert.equal(w.push().code, 0);
+  assert.equal(refsOf(fork), "refs/heads/fix\nrefs/heads/main");
+  add(w, "b.txt", `${KEY}\n`);
+  const r = w.push();
+  refusedForOnly(r, "b.txt");
+});
+
+function refusedForOnly(r, path) {
+  assert.equal(r.code, 2);
+  assert.match(r.error, new RegExp(`nothing was pushed: ${path.replace(".", "\\.")} \\(total 1\\)`));
+}
+
+test("commits behind an annotated tag of the target count as there", () => {
+  const w = world({ files: { "example.txt": `${KEY}\n` } });
+  const t = bareRepo(w, "t.git");
+  w.git("tag", "-a", "v1", "-m", "v1", "main");
+  w.git("push", "-q", t, "v1");
+  w.git("config", "remote.pushDefault", t);
+  assert.equal(w.push().code, 0);
+});
+
+test("a match says that the target has commits this clone lacks", () => {
+  const w = world({ files: { "example.txt": `${KEY}\n` } });
+  const origin = join(w.top, "origin.git");
+  const id = execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit-tree", "-p", "main", "-m", "newer", "main^{tree}"], { cwd: origin, encoding: "utf8", env: ENV }).trim();
+  setRef(origin, "refs/heads/main", id);
+  const r = w.push();
+  refusedFor(w, r, "example.txt");
+  assert.match(r.error, /commits this clone does not have[^]*fetch/);
+  w.git("fetch", "-q");
+  assert.equal(w.push().code, 0);
+});
+
+/** A `git` whose `ls-remote <address>`, not the question for the default branch, does `body`. */
+function askedGit(body) {
+  const bin = mkdtempSync(join(tmpdir(), "publish-git-"));
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  writeFileSync(join(bin, "git"), `#!/bin/sh\ncase " $* " in *" --symref "*|*" --get-url "*) ;; *" ls-remote "*) ${body};; esac\nexec "${real}" "$@"\n`);
+  chmodSync(join(bin, "git"), 0o755);
+  return { PATH: `${bin}:${process.env.PATH}` };
+}
+
+test("a target that cannot be asked stops the push, and none of its text is shown", () => {
+  const text = "echo 'token=walrus1 https://bob:badger4@example.com/x' >&2; echo 'remote: walrus1'";
+  for (const body of [`${text}; exit 128`, `${text}; exit 0`, "kill -TERM $$", "echo 1234; exit 0"]) {
+    const w = world({ env: askedGit(body) });
+    const r = w.push();
+    assert.equal(r.code, 2, body);
+    assert.match(r.error, /'origin'\) could not be asked[^]*nothing was pushed; [^]*`git push --dry-run origin`$/);
+    assert.doesNotMatch(JSON.stringify(r) + r.err, /walrus1|badger4|example\.com|1234/);
+    assert.equal(w.onOrigin("fix"), "");
   }
+  const gone = world();
+  gone.git("remote", "set-url", "--add", "--push", "origin", join(gone.top, "origin.git"));
+  gone.git("remote", "set-url", "--add", "--push", "origin", join(gone.top, "gone.git"));
+  const r = gone.push();
+  assert.match(r.error, /could not be asked/);
+  assert.ok(!JSON.stringify(r).includes(gone.top));
+  assert.equal(gone.onOrigin("fix"), "", "the reachable address gets nothing either");
+});
+
+test("the target is asked without a prompt, and with a time limit", () => {
+  const log = join(mkdtempSync(join(tmpdir(), "publish-log-")), "env");
+  const w = world({ env: askedGit(`printf '%s %s %s' "$GIT_TERMINAL_PROMPT" "$GCM_INTERACTIVE" "$GIT_SSH_COMMAND" >"${log}"`) });
+  assert.equal(w.push().code, 0);
+  assert.match(readFileSync(log, "utf8"), /^0 never ssh .*BatchMode=yes/);
+  const slow = world({ env: askedGit("exec sleep 60") });
+  assert.match(slow.push().error, /could not be asked/);
+  assert.equal(slow.onOrigin("fix"), "");
 });
 
 test("the secret check needs no jq, and a check that cannot run stops the push", () => {

@@ -13,8 +13,9 @@
 # Exit 2 → blocks, stderr surfaces to the agent. Exit 0 → proceed. Fails open: any condition
 # it cannot evaluate is not a violation.
 #
-# `--push <commit> [<remote>]`, called by run/cli.mjs push-branch, fails closed instead: only exit 0 with
-# `clean` on stdout is a pass; exit 2 lists the matching paths, NUL-terminated.
+# `--push <commit>`, called by run/cli.mjs push-branch, fails closed instead: only exit 0 with `clean` on
+# stdout is a pass; exit 2 lists the matching paths, NUL-terminated. stdin holds the full ids of the commits
+# the push target already has, one per line; everything else the commit reaches is scanned.
 set -uo pipefail
 
 aws_key='AKIA[0-9A-Z]{16}'
@@ -42,17 +43,20 @@ find_hits() {  # $1 = file of object names; adds those that match to $hits, spli
   case "$found" in 0) ;; [1-9]*) hits="$hits$oid " ;; *) return 3 ;; esac
 }
 
-scan_push() {  # $1 = commit, $2 = remote name, $3 = empty work directory
-  local tmp=$3 commit refs="" known=--remotes oid path record parents list found hits=" "
+scan_push() {  # $1 = commit, $2 = empty work directory, stdin = known commits
+  local tmp=$2 commit known oid path record parents list found hits=" "
   local -a part
   unset GREP_OPTIONS
   export LC_ALL=C
   commit=$(git rev-parse --verify -q "$1^{commit}") || return 3
-  if [ -n "$2" ]; then
-    refs=$(git for-each-ref --count=1 --format='%(refname)' "refs/remotes/$2/") || return 3
-  fi
-  [ -z "$refs" ] || known="--remotes=$2"
-  git --no-replace-objects rev-list "$commit" --not "$known" >"$tmp/commits" || return 3
+  printf '%s\n' "$commit" >"$tmp/range" || return 3
+  while IFS= read -r known || [ -n "$known" ]; do
+    [ -n "$known" ] || continue
+    case "$known" in *[!0-9a-f]*) return 3 ;; esac
+    [ "${#known}" -eq "${#commit}" ] || return 3
+    printf '^%s\n' "$known" || return 3
+  done >>"$tmp/range" || return 3
+  git --no-replace-objects rev-list --stdin <"$tmp/range" >"$tmp/commits" || return 3
   git --no-replace-objects diff-tree --stdin --root -r -c --no-renames --no-commit-id --raw --no-abbrev -z \
     <"$tmp/commits" >"$tmp/raw" || return 3
   # Raw records: a `:` per parent, a mode and an object per version, a status; then the path.
@@ -82,9 +86,10 @@ scan_push() {  # $1 = commit, $2 = remote name, $3 = empty work directory
 }
 
 if [ "${1:-}" = "--push" ]; then
+  [ $# -eq 2 ] || exit 3
   scan_dir=$(mktemp -d) || exit 3
   trap 'rm -rf "$scan_dir"' EXIT
-  scan_push "${2:-}" "${3:-}" "$scan_dir"
+  scan_push "$2" "$scan_dir"
   exit $?
 fi
 

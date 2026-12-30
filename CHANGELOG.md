@@ -43,9 +43,9 @@ the documentation phase describe runs outside docs repo mode, which keeps its ow
 - The documentation phase never commits or pushes to a base branch, and never prints the output of a git hook or remote:
   a failure shows the step, the exit code and git's own push status.
 - The documentation phase scans every commit it is about to push for keys, with the patterns of the
-  secret guard. On a first push these are all commits that no remote is known to have, so a key that a
-  later commit removed is found there too. A match, or a scan that cannot run, stops the push. The
-  Android logging guard checks its push command like `git push`.
+  secret guard. It asks the push target itself which commits it already has, at every push address; an
+  empty target gets the whole history scanned. A match, a target that cannot be asked, or a scan that
+  cannot run stops the push. The Android logging guard checks its push command like `git push`.
 - The pull request says when the security review did not run, instead of "no issues found".
 - The secret scan that development runs when `security` is skipped now prints only the matching word
   with file and line, never the whole line, and uses `grep` instead of `rg`.

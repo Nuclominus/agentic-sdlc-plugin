@@ -18,8 +18,8 @@ const MIN_GIT = [2, 25, 0];
 // Settings of the user that would change what a call reads or prints; the ones for one command stand at its call.
 const PINNED = ["-c", "core.fsmonitor=false", "-c", "color.ui=false"];
 
-function run(cwd, args, { input, env } = {}) {
-  const r = spawnSync("git", [...PINNED, ...args], { cwd, input, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: env ? { ...process.env, ...env } : process.env });
+function run(cwd, args, { input, env, timeout } = {}) {
+  const r = spawnSync("git", [...PINNED, ...args], { cwd, input, timeout, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: env ? { ...process.env, ...env } : process.env });
   return { code: r.error ? -1 : r.status ?? -1, out: r.stdout ?? "", printed: `${r.stdout ?? ""}\n${r.stderr ?? ""}`.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) };
 }
 const list = (out) => out.split("\0").filter(Boolean);
@@ -385,13 +385,50 @@ function pushTarget(root, branch, pr) {
 
 const SECRET_GUARD = fileURLToPath(new URL("../../hooks/pre-commit-guard.sh", import.meta.url));
 
-/** Throws unless the plugin's secret guard passed every commit this push would publish. */
-function checkSecrets(root, branch, name) {
-  const r = spawnSync("bash", [SECRET_GUARD, "--push", `refs/heads/${branch}`, ...(name ? [name] : [])],
-    { cwd: root, encoding: "utf8", input: "", maxBuffer: 64 * 1024 * 1024 });
+/** The addresses `git push <remote>` writes to, after the user's rewrite rules. */
+function pushAddresses(root, remote) {
+  const named = run(root, ["remote", "get-url", "--push", "--all", "--", remote]);
+  if (named.code === 0) return named.out.split(/\r?\n/).filter(Boolean);
+  // `remote get-url` refuses a bare address, and `ls-remote --get-url` ignores pushInsteadOf.
+  const rules = list(run(root, ["config", "-z", "--get-regexp", "^url\\..*\\.pushinsteadof$"]).out)
+    .map((entry) => { const at = entry.indexOf("\n"); return { base: entry.slice("url.".length, at - ".pushinsteadof".length), prefix: entry.slice(at + 1) }; })
+    .filter(({ prefix }) => remote.startsWith(prefix));
+  if (!rules.length) return [line(root, ["ls-remote", "--get-url", "--", remote])];
+  const best = rules.reduce((a, b) => (b.prefix.length > a.prefix.length ? b : a));
+  return [best.base + remote.slice(best.prefix.length)];
+}
+
+/** The commits of this clone that the repository at `address` says it has, or null when it could not be asked. */
+function askTarget(root, address) {
+  if (!address) return null;
+  // git would rewrite the address once more; without a way to ask exactly this one, nothing is asked.
+  const exact = [[], ["-c", `url.${address}.insteadOf=${address}`]].find((c) => line(root, [...c, "ls-remote", "--get-url", "--", address]) === address);
+  if (!exact) return null;
+  const r = run(root, [...exact, "ls-remote", "--", address], { env: unattendedEnv(root), timeout: 20000 });
+  const rows = r.out.split("\n").filter(Boolean).map((l) => /^([0-9a-f]{40}|[0-9a-f]{64})\t/.exec(l)?.[1]);
+  if (r.code !== 0 || !rows.every(Boolean)) return null;
+  const ids = [...new Set(rows)];
+  const local = run(root, ["--no-replace-objects", "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+    { input: ids.map((id) => `${id}^{commit}\n`).join(""), env: { ...unattendedEnv(root), GIT_NO_LAZY_FETCH: "1" } });
+  const known = [...new Set([...local.out.matchAll(/^([0-9a-f]+) commit$/gm)].map((m) => m[1]))].sort();
+  return { known, unseen: / missing$/m.test(local.out) };
+}
+
+/** Throws unless the plugin's secret guard passed every commit this push would publish at any of its addresses. */
+function checkSecrets(root, { branch, remote, name }) {
+  const asked = pushAddresses(root, remote).map((address) => askTarget(root, address));
+  if (!asked.length || asked.includes(null)) {
+    throw new Error(`the push target (${name ? `'${name}'` : ADDRESS}) could not be asked which commits it already has, so nothing was pushed; the user can look for the cause in a terminal, for example with \`${["git push --dry-run", ...(name ? [quoted(name)] : [])].join(" ")}\``);
+  }
+  for (const [known, { unseen }] of new Map(asked.map((a) => [a.known.join("\n"), a]))) runGuard(root, branch, known, unseen);
+}
+
+function runGuard(root, branch, known, unseen) {
+  const r = spawnSync("bash", [SECRET_GUARD, "--push", `refs/heads/${branch}`],
+    { cwd: root, encoding: "utf8", input: known, maxBuffer: 64 * 1024 * 1024 });
   if (!r.error && r.status === 0 && r.stdout === "clean") return;
   const paths = !r.error && r.status === 2 ? [...new Set(list(r.stdout))].sort() : [];
-  if (paths.length) throw new Error(`likely secret in the commits to push, so nothing was pushed: ${all(paths, SHOWN)}; a file that a later commit removed counts too`);
+  if (paths.length) throw new Error(`likely secret in the commits to push, so nothing was pushed: ${all(paths, SHOWN)}; a file that a later commit removed counts too${unseen ? "; the target has commits this clone does not have, so if these files are not new, a `git fetch` from it can clear them" : ""}`);
   throw new Error(`the secret check did not run (${r.error || r.status === null ? "it could not start or was stopped" : `exit code ${r.status}`}), so nothing was pushed`);
 }
 
@@ -408,7 +445,7 @@ export function pushBranch({ runDir, cwd = process.cwd() }) {
   }
   const cfg = (...a) => line(root, ["config", "--get", ...a]);
   const subs = cfg("push.recurseSubmodules") ?? (cfg("--type=bool", "submodule.recurse") === "true" ? "on-demand" : "no");
-  checkSecrets(root, branch, name);
+  checkSecrets(root, { branch, remote, name });
   const r = run(root, ["-c", "color.push=false", "push", "--no-follow-tags", `--recurse-submodules=${["check", "on-demand"].includes(subs) ? "check" : "no"}`, "--", remote, `refs/heads/${branch}:${ref}`], { env: unattendedEnv(root) });
   if (r.code !== 0) {
     throw failure("push", r, {

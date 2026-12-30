@@ -62,10 +62,11 @@ in [[planning/f2-small-fix-triage]].
     own recognised push status.
 14. `push-branch` runs the secret guard itself, right before `git push`: `pre-commit-guard.sh --push`
     reads every file version added or changed by the commits the target does not have yet, renames
-    included. When nothing is known of the target, as on a first push, these are the commits no remote
-    is known to have; without any remote-tracking ref, the whole history. It fails closed: a match, a
-    missing script or any unexpected exit stops the push. The patterns stay in the script. A hook sees
-    only the command text, and the text does not tell which repository, commits or base are published.
+    included. The target itself says what it has: `git ls-remote` for every push address, never local
+    tracking refs or remote names. An empty target gets the whole history scanned. It fails closed: a
+    target that cannot be asked, a match, a missing script or any unexpected exit stops the push. The
+    patterns stay in the script. A hook sees only the command text, and the text does not tell which
+    repository, commits or base are published.
 15. The Android `git-guard.sh` treats `push-branch` as a push in the hook's own directory, so the phase
     runs it unchained. A command a hook blocks is returned as `PUSH_REJECTED`; the phase never works
     around it.
@@ -118,10 +119,8 @@ Known limits:
 - The secret guard of `push-branch` also stops on a key that a later commit of the branch removed. Only
   the user can resolve that, by rewriting the branch or pushing it. The hook for a plain `git push` keeps
   its older gaps (backlog F2-b).
-- That guard trusts remote-tracking refs by the remote's name. After a changed fetch or push address
-  they may describe another repository, and a remote named `origin/fork` counts as part of `origin`.
-- On the first push to a target without tracking refs, content that another remote already has is not
-  scanned again, even if the target is more public.
+- Commits the target has but this clone lacks exclude nothing. If its branches moved on, an old key it
+  already holds can stop the push until a `git fetch`; the message says so.
 - No pipeline run by a model has exercised the new instructions yet. The paid evaluation is owed.
 
 Still to come: `fix-batch`, dropping `debugging` for known causes, left-out fixes and proof ownership
