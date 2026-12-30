@@ -154,8 +154,8 @@ downgrades to best-effort:
 
 Nothing renames — `superpowers:brainstorming` is the same skill id from either marketplace — so no
 `.sdlc/sdlc.local.yaml` row changes and there is no config migration to run. The official entry is
-pinned to obra commit `b36e0829` (v6.3.0) while the old entry tracked HEAD, so you may step back one
-minor version; every skill this marketplace declares exists at that pin.
+pinned to an obra commit while the old entry tracked HEAD, so you may step back slightly; every skill
+this marketplace declares exists at that pin.
 
 ---
 
