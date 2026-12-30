@@ -127,5 +127,5 @@ Still to come: `fix-batch`, dropping `debugging` for known causes, left-out fixe
 (PR-2); the `/sdlc:brief` fix path, the hint, telemetry and dry-run evals (PR-3).
 
 ## Related
-- Implemented by: the first F2 pull request (PR-1), branch `docs/small-fix-triage-design`
+- Implemented by: #344 (PR-1 of F2)
 - Relates to: [[planning/f2-small-fix-triage]], [[decisions/ADR-0040-an-empty-diff-is-size-unknown]], [[decisions/ADR-0042-brief-intake-is-a-standalone-skill-not-an-agent]], [[decisions/ADR-0045-orchestration-policies]], [[decisions/ADR-0018-reviewers-do-not-write-code]]
