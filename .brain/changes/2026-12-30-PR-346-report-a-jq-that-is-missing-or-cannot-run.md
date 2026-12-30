@@ -14,7 +14,22 @@ files_changed: 11
 
 ## Summary
 
-`/sdlc:doctor` now checks that the `jq` the plugins' hooks call can actually run.
+`/sdlc:doctor` now checks that the `jq` the plugins' hooks call can actually run. The hooks only test
+`command -v jq`, so a `jq` that exists but cannot execute, such as an Intel build on Apple Silicon
+without Rosetta, made most guard hooks skip their check without a message. It happened on a real
+machine and showed up only as failing guard tests.
+
+## What changed
+
+- **Check**: `resolve/cli.mjs deps --probe`, which the doctor already runs, feeds `jq` a one-line test
+  (`plugins/sdlc/tools/resolve/hooktools.mjs`) and reports `ok`, `missing` or `broken` with the path,
+  the reason and a fix. A working `jq` later on PATH is named in the fix.
+- **Affected hooks**: read from the enabled plugins' scripts, so there is no list to keep up to date.
+- **JSON**: the output gains `hook_tools`, which is `null` without `--probe`.
+- **Docs**: `jq` is now listed in the install requirements.
+- **Unchanged**: the hooks themselves, and whether each one fails open or closed. The pipeline's own
+  preflight still spawns nothing.
+- **Versions**: `sdlc` 3.10.0 (unreleased).
 
 ## Changed areas
 
@@ -22,7 +37,8 @@ files_changed: 11
 
 ## Decisions & rationale
 
-- _Enrich: record or link the decision behind this change, e.g. `decisions/ADR-XXXX`._
+- No ADR. The check lives in the doctor and not in the run's preflight, because answering means
+  spawning a process and the preflight never does that.
 
 ## Planning
 
