@@ -161,6 +161,18 @@ uses telemetry (`/sdlc:doctor`, `LOC_TOUCHED`) to classify a change and, when
 **DoD:** a gated workflow recipe with an explicit, logged trigger threshold; trivial fixes skip
 BA/Security while non-trivial changes still take the full pipeline (no silent under-review).
 
+### F2-a — Remove the scope check's own commit scan *(needs real quick-fix runs)*
+`scanCommits`, `secret_history`, `scope --history` and `classify` let the developer mark a word in an
+undone commit as harmless or real. Once real `quick-fix` runs exist, check in their `_scope.json` and
+remediation reports whether anything was ever classified. If not, remove them; the push check stays.
+
+### F2-b — Old gaps of the secret hook on a plain `git push`
+`pre-commit-guard.sh` as a hook allows everything when `jq` is missing or cannot run. Its file list skips
+renamed files (`--diff-filter=ACM`), quoted paths (spaces are fine, non-ASCII is not) and a branch with
+neither an upstream nor `origin/HEAD`; a local upstream is a wrong base; it reads the disk, not the
+commits; a match early in a large file can be lost to `pipefail`. `--push` has none of these: consider
+running it for plain pushes too.
+
 ---
 
 ## Track G — quality & autonomy

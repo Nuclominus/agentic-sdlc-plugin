@@ -3,6 +3,7 @@
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { TREE_ID, runIdentity } from "./loop.mjs";
 import { scopeBaseline } from "./scope.mjs";
@@ -380,7 +381,23 @@ function pushTarget(root, branch, pr) {
   return to(`refs/heads/${follows ? merge : branch}`);
 }
 
-/** Pushes the current branch to its push target, never with force and never to a base branch. */
+const SECRET_GUARD = fileURLToPath(new URL("../../hooks/pre-commit-guard.sh", import.meta.url));
+
+/** Throws unless the plugin's secret guard passed every commit this push would publish. */
+function checkSecrets(root, branch, name) {
+  // The tracking refs describe the fetch address; for a push to another repository they prove nothing.
+  const fetched = name && line(root, ["remote", "get-url", name]);
+  const same = (url) => url === fetched || (repoId(url) !== null && repoId(url) === repoId(fetched));
+  const known = Boolean(fetched) && pushUrls(root, name).every(same);
+  const r = spawnSync("bash", [SECRET_GUARD, "--push", `refs/heads/${branch}`, ...(known ? [name] : [])],
+    { cwd: root, encoding: "utf8", input: "", maxBuffer: 64 * 1024 * 1024 });
+  if (!r.error && r.status === 0 && r.stdout === "clean") return;
+  const paths = !r.error && r.status === 2 ? [...new Set(list(r.stdout))].sort() : [];
+  if (paths.length) throw new Error(`likely secret in the commits to push, so nothing was pushed: ${all(paths, SHOWN)}; a file that a later commit removed counts too`);
+  throw new Error(`the secret check did not run (${r.error || r.status === null ? "it could not start or was stopped" : `exit code ${r.status}`}), so nothing was pushed`);
+}
+
+/** Pushes the current branch to its push target, never with force, never to a base branch and never unscanned. */
 export function pushBranch({ runDir, cwd = process.cwd() }) {
   const { root } = openRepo(cwd);
   const branch = currentBranch(root);
@@ -393,6 +410,7 @@ export function pushBranch({ runDir, cwd = process.cwd() }) {
   }
   const cfg = (...a) => line(root, ["config", "--get", ...a]);
   const subs = cfg("push.recurseSubmodules") ?? (cfg("--type=bool", "submodule.recurse") === "true" ? "on-demand" : "no");
+  checkSecrets(root, branch, name);
   const r = run(root, ["-c", "color.push=false", "push", "--no-follow-tags", `--recurse-submodules=${["check", "on-demand"].includes(subs) ? "check" : "no"}`, "--", remote, `refs/heads/${branch}:${ref}`], { env: unattendedEnv(root) });
   if (r.code !== 0) {
     throw failure("push", r, {

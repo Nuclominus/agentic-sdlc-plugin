@@ -16,22 +16,9 @@ command -v jq >/dev/null 2>&1 || exit 0
 cmd=$(printf '%s' "$payload" | jq -r '.tool_input.command // empty' 2>/dev/null) || exit 0
 [ -n "$cmd" ] || exit 0
 
-# `run/cli.mjs push-branch` pushes from the directory its leading `cd`s enter, so the check must run there.
-push_branch=0
-if printf '%s' "${cmd//\\$'\n'/ }" | grep -qE "run/cli\.mjs[\"']?[[:space:]]+[\"']?push-branch\b"; then
-  push_branch=1
-  rest=$cmd
-  cd_re=$'^[[:space:](]*cd[[:space:]]+("([^"]*)"|\'([^\']*)\'|([^][:space:];&|()"\'\\\\]+))[[:blank:]]*(&&|;|\n)'
-  while [[ $rest =~ $cd_re ]]; do
-    rest=${rest:${#BASH_REMATCH[0]}}
-    dir="${BASH_REMATCH[2]}${BASH_REMATCH[3]}${BASH_REMATCH[4]}"
-    [ -z "${BASH_REMATCH[4]}" ] || dir=${dir/#\~\//$HOME/}
-    cd "$dir" >/dev/null 2>&1 || break
-  done
-fi
-
-# Only gate the three publishing commands.
-[ "$push_branch" -eq 1 ] || printf '%s' "$cmd" | grep -qE '(^|[;&|[:space:]])(git([[:space:]]+-[^[:space:]]+)*[[:space:]]+(commit|push)|gh[[:space:]]+pr[[:space:]]+create)\b' || exit 0
+# Only gate the publishing commands.
+printf '%s' "$cmd" | grep -qE "run/cli\.mjs[\"']?[[:space:]]+[\"']?push-branch\b" ||
+  printf '%s' "$cmd" | grep -qE '(^|[;&|[:space:]])(git([[:space:]]+-[^[:space:]]+)*[[:space:]]+(commit|push)|gh[[:space:]]+pr[[:space:]]+create)\b' || exit 0
 
 root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
 [ -n "$root" ] || exit 0
@@ -41,16 +28,14 @@ cd "$root" 2>/dev/null || exit 0
 files=""
 if printf '%s' "$cmd" | grep -qE '[[:space:]]commit\b'; then
   files=$(git diff --cached --name-only --diff-filter=ACM 2>/dev/null)
-  [ "$push_branch" -eq 1 ] && files+=$'\n'
-fi
-if [ "$push_branch" -eq 1 ] || ! printf '%s' "$cmd" | grep -qE '[[:space:]]commit\b'; then
+else
   # push / pr create — everything this branch adds over its base
   upstream=$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)
   if [ -n "$upstream" ]; then
-    files+=$(git diff --name-only --diff-filter=ACM "${upstream}...HEAD" 2>/dev/null)
+    files=$(git diff --name-only --diff-filter=ACM "${upstream}...HEAD" 2>/dev/null)
   else
     base=$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || true)
-    [ -n "$base" ] && files+=$(git diff --name-only --diff-filter=ACM "${base}...HEAD" 2>/dev/null)
+    [ -n "$base" ] && files=$(git diff --name-only --diff-filter=ACM "${base}...HEAD" 2>/dev/null)
   fi
 fi
 [ -n "$files" ] || exit 0

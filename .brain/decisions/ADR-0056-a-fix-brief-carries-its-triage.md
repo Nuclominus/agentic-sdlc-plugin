@@ -60,12 +60,20 @@ in [[planning/f2-small-fix-triage]].
     names, refuses base branches, and updates an open pull request instead of creating a second one.
 13. Output of hooks and remotes is never printed. A failure shows the step, the exit code and git's
     own recognised push status.
-14. The publish guards treat `run/cli.mjs push-branch` as a push (`pre-commit-guard.sh`,
-    `git-guard.sh`), in the repository its leading `cd` enters. A blocked command is returned as
-    `PUSH_REJECTED`; the phase never works around it.
+14. `push-branch` runs the secret guard itself, right before `git push`: `pre-commit-guard.sh --push`
+    reads every file version added or changed by the commits the target does not have yet, renames
+    included, or every tracked file when nothing is known of the target. It fails closed: a match, a
+    missing script or any unexpected exit stops the push. The patterns stay in the script. A hook sees
+    only the command text, and the text does not tell which repository, commits or base are published.
+15. The Android `git-guard.sh` treats `push-branch` as a push in the hook's own directory, so the phase
+    runs it unchained. A command a hook blocks is returned as `PUSH_REJECTED`; the phase never works
+    around it.
 
 ## Rejected
 
+- **Finding the pushed content from the hook's command text.** A failing or dynamic `cd`, a scan of
+  another repository, a commit chained before the push, a wrong comparison base, and renamed or quoted
+  paths each got past it.
 - **Recipes picked only by hand, or wider `match:` patterns.** Nobody is told about a wrong pick, and
   text does not carry the facts.
 - **A triage phase inside the run.** The phase list would change mid-run, against
@@ -106,9 +114,9 @@ Known limits:
 - With only the GitHub MCP tool, an
   existing pull request is not updated.
 - A misspelt recipe name in `scope_limits` is ignored silently, and `"*"` is not supported.
-- The publish guards see only the command text. A `cd` to a shell variable leaves the check in the
-  current directory, and a branch with neither an upstream nor a known `origin/HEAD` is not scanned, as
-  for a plain `git push`.
+- The secret guard of `push-branch` also stops on a key that a later commit of the branch removed. Only
+  the user can resolve that, by rewriting the branch or pushing it. The hook for a plain `git push` keeps
+  its older gaps (backlog F2-b).
 - No pipeline run by a model has exercised the new instructions yet. The paid evaluation is owed.
 
 Still to come: `fix-batch`, dropping `debugging` for known causes, left-out fixes and proof ownership

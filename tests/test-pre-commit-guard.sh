@@ -57,52 +57,74 @@ check_blocked "carriage return after the delimiter" "git commit -F - <<'E'${CR}$
 check_blocked "backslash-newline inside the body" "git commit -F - <<'E'${NL}x \\${NL}E${NL}git commit --no-verify -m y${NL}E"
 check_allowed "commit message heredoc with -q before -F" "git commit -q -F - <<'EOF'${NL}fix: x${NL}${NL}do not use --no-verify${NL}EOF"
 
-# ── run/cli.mjs push-branch is a push of the repository it runs in ────────────────────────
+# ── --push: the direct mode run/cli.mjs push-branch calls, over the commits it pushes ─────
 box=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$box"' EXIT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-mk_repo() {  # $1 = directory, $2 = content committed on branch fix
+KEY='AKIAABCDEFGHIJKLMNOP'
+mk_repo() {  # $1 = directory: branch fix over a pushed main that already holds old.txt with a key
   git init -q --bare -b main "$1.git"
   git init -q -b main "$1"
   git -C "$1" config user.email t@example.com
   git -C "$1" config user.name t
-  git -C "$1" commit -q --allow-empty -m init
+  printf 'x %s\n' "$KEY" > "$1/old.txt"
+  git -C "$1" add old.txt
+  git -C "$1" commit -qm init
   git -C "$1" remote add origin "$1.git"
   git -C "$1" push -q origin main
   git -C "$1" remote set-head origin main
   git -C "$1" checkout -q -b fix
-  printf '%s\n' "$2" > "$1/a.txt"
-  git -C "$1" add a.txt
+}
+save() {  # $1 = directory, $2 = path, $3 = content
+  mkdir -p "$(dirname "$1/$2")"
+  printf '%s\n' "$3" > "$1/$2"
+  git -C "$1" add -A
   git -C "$1" commit -qm change
 }
-mk_repo "$box/clean" 'nothing here'
-mk_repo "$box/leaky repo" 'AKIAABCDEFGHIJKLMNOP'
-clean="$box/clean"
-leaky="$box/leaky repo"
-RUN='node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs"'
+check_push() {  # $1 label, $2 directory, $3 expected exit code, $4 expected output (newlines for NUL), rest = arguments
+  local label=$1 dir=$2 want=$3 text=$4 got code
+  shift 4
+  (cd "$dir" && bash "$HOOK" --push "$@" </dev/null >"$box/out" 2>"$box/err")
+  code=$?
+  got=$(tr '\0' '\n' < "$box/out")
+  if [ "$code" = "$want" ] && [ "$got" = "$text" ] && ! grep -q "$KEY" "$box/out" "$box/err"; then echo "PASS: $label (exit $code)"
+  else echo "FAIL: $label — expected exit $want and '$text', got $code and '$got'"; fails=$((fails+1)); fi
+}
+a="$box/a"; mk_repo "$a"
+save "$a" a.txt 'nothing here'
+check_push "a clean commit; the key the remote already has is not scanned" "$a" 0 clean HEAD origin
+check_push "without a remote every tracked file is scanned" "$a" 2 old.txt HEAD
+check_push "a remote without tracking refs counts as none" "$a" 2 old.txt HEAD elsewhere
+git -C "$a" mv old.txt moved.txt && git -C "$a" commit -qm rename
+check_push "a renamed file counts as added" "$a" 2 moved.txt HEAD origin
+b="$box/b"; mk_repo "$b"
+save "$b" 'dir with space/clé ñ.txt' "$KEY"
+check_push "a path with a space and non-ASCII letters" "$b" 2 'dir with space/clé ñ.txt' HEAD origin
+git -C "$b" rm -q 'dir with space/clé ñ.txt' && git -C "$b" commit -qm undo
+check_push "a key a later pushed commit removed" "$b" 2 'dir with space/clé ñ.txt' HEAD origin
+c="$box/c"; mk_repo "$c"
+save "$c" key.pem '-----BEGIN RSA PRIVATE KEY-----'
+save "$c" conf.txt 'api_key = "abcdefghij0123456789"'
+save "$c" big.txt "$KEY
+$(head -c 300000 /dev/zero | tr '\0' 'a')"
+check_push "every pattern, and a match early in a large file" "$c" 2 'big.txt
+conf.txt
+key.pem' HEAD origin
+d="$box/d"; mk_repo "$d"
+save "$d" a.txt 'nothing here'
+git -C "$d" checkout -q main && save "$d" b.txt "$KEY" && git -C "$d" push -q origin main
+git -C "$d" checkout -q fix && git -C "$d" merge -q --no-edit main
+check_push "a merge of commits the remote has brings nothing new" "$d" 0 clean HEAD origin
+printf '%s\n' "$KEY" > "$d/evil.txt"; git -C "$d" add evil.txt; git -C "$d" commit -q --amend --no-edit
+check_push "a file only the merge commit adds" "$d" 2 evil.txt HEAD origin
+check_push "an unknown commit is an error, never clean" "$d" 3 '' nonsense origin
+check_push "a missing commit is an error, never clean" "$d" 3 ''
+check_push "outside a repository is an error, never clean" "$box" 3 '' HEAD origin
 
-cd "$leaky" || exit 1
-check_blocked "push-branch with a key on the branch" "$RUN push-branch \"docs/plans/x\" --json"
-check_blocked "push-branch by an unquoted path" "node /p/sdlc/tools/run/cli.mjs push-branch docs/plans/x"
-check_blocked "push-branch by a single-quoted path" "node '/p/sdlc/tools/run/cli.mjs' push-branch docs/plans/x"
-check_blocked "push-branch on a continued line" "$RUN \\${NL}  push-branch docs/plans/x"
-check_blocked "a commit in the same command does not replace the push check" "git commit -m x && $RUN push-branch docs/plans/x"
-check_allowed "leftovers alone is no push" "$RUN leftovers \"docs/plans/x\" --commit --json"
-check_allowed "another run command that names push-branch elsewhere" "$RUN scope docs/plans/push-branch --push --json"
-check_allowed "push-branch from a clean repository, entered with cd" "cd \"$clean\" && $RUN push-branch docs/plans/x"
-check_blocked "a mention in a heredoc is scanned like a mention of git push" "cat > m <<'EOF'${NL}$RUN push-branch x${NL}EOF"
-check_blocked "a mention in an echo is scanned like a mention of git push" "echo 'then run/cli.mjs push-branch'"
-
-cd "$clean" || exit 1
-check_allowed "push-branch of a clean branch" "$RUN push-branch \"docs/plans/x\" --json"
-check_allowed "a mention where the branch is clean" "echo 'then run/cli.mjs push-branch'"
-check_blocked "cd to a quoted path with a space" "cd \"$leaky\" && $RUN push-branch docs/plans/x"
-check_blocked "cd inside a subshell" "(cd '$leaky' && $RUN push-branch docs/plans/x)"
-check_blocked "two cds in a row, the second relative" "cd \"$box\" && cd 'leaky repo' && $RUN push-branch docs/plans/x"
-check_blocked "cd on its own line" "cd \"$leaky\"${NL}$RUN push-branch docs/plans/x"
-printf 'AKIAABCDEFGHIJKLMNOP\n' > staged.txt
-git add staged.txt
-check_blocked "the staged files of a commit are still checked beside a push-branch" "git commit -m x && $RUN push-branch docs/plans/x"
-check_allowed "staged files are not part of a push-branch" "$RUN push-branch docs/plans/x"
+# ── hook input is judged as before: the command text of push-branch is not parsed ─────────
+cd "$b" || exit 1
+save "$b" again.txt "$KEY"
+check_blocked "a plain git push is still scanned" 'git push'
+check_allowed "push-branch does its own check" 'node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" push-branch docs/plans/x'
 
 [ "$fails" -eq 0 ] && { echo "ALL PASS"; exit 0; } || { echo "$fails FAILURE(S)"; exit 1; }

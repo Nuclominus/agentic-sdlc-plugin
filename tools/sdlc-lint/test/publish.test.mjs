@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -462,6 +462,105 @@ test("a new branch goes to origin, and one tracking the base branch never reache
     assert.equal(w.onOrigin("fix"), w.head());
     assert.equal(w.onOrigin("main"), main);
   }
+});
+
+const KEY = "AKIAABCDEFGHIJKLMNOP";
+const keyed = (path, opts) => {
+  const w = world(opts);
+  w.write(path, `x ${KEY}\n`);
+  w.git("add", "-A", "--", ":!docs/plans");
+  w.git("commit", "-qm", "c");
+  return w;
+};
+function refusedFor(w, r, path) {
+  assert.equal(r.code, 2);
+  assert.ok(r.error.includes(path), r.error);
+  assert.match(r.error, /likely secret/);
+  assert.doesNotMatch(JSON.stringify(r) + r.err, /AKIA/);
+  assert.equal(w.onOrigin("fix"), "", "nothing reached the remote");
+}
+
+test("a secret in a pushed commit stops the push before anything reaches the remote", () => {
+  for (const path of ["a.txt", "dir with space/clé ñ.txt"]) {
+    const w = keyed(path);
+    refusedFor(w, w.push(), path);
+  }
+  const undone = keyed("a.txt");
+  undone.git("rm", "-q", "a.txt");
+  undone.git("commit", "-qm", "undo");
+  refusedFor(undone, undone.push(), "a.txt");
+  const renamed = world({ files: { "old.txt": `${KEY}\n` } });
+  renamed.git("mv", "old.txt", "new name.txt");
+  renamed.git("commit", "-qm", "rename");
+  refusedFor(renamed, renamed.push(), "new name.txt");
+});
+
+test("the secret check compares with the remote, not with a local upstream", () => {
+  const w = keyed("a.txt");
+  w.git("branch", "-q", "base");
+  w.git("branch", "-q", "--set-upstream-to=base");
+  refusedFor(w, w.push(), "a.txt");
+});
+
+test("the secret check reads the repository that is pushed, however the command was entered", () => {
+  const leaky = keyed("a.txt");
+  const clean = world();
+  const run = (script, cwd) => {
+    const r = spawnSync("bash", ["-c", script], { cwd, encoding: "utf8", env: { ...ENV, CLI, REPO: leaky.root } });
+    return { code: r.status, err: r.stderr, ...JSON.parse(r.stdout.trim().split("\n").at(-1)) };
+  };
+  const push = 'node "$CLI" push-branch docs/plans/x --json';
+  refusedFor(leaky, run(`cd /nonexistent || cd "$REPO"; ${push}`, clean.root), "a.txt");
+  const chained = world();
+  const cmd = `echo ${KEY} > late.txt && git add late.txt && git commit -qm late && ${push}`;
+  refusedFor(chained, run(cmd, chained.root), "late.txt");
+});
+
+test("a remote whose push address is another repository gives no known commits", () => {
+  const w = world({ files: { "old.txt": `${KEY}\n` } });
+  const fork = join(w.top, "fork.git");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", fork], { env: ENV });
+  assert.equal(w.push().code, 0, "origin already has old.txt");
+  w.git("remote", "set-url", "--push", "origin", fork);
+  const r = w.push();
+  assert.equal(r.code, 2);
+  assert.match(r.error, /likely secret[^]*old\.txt/);
+  assert.equal(execFileSync("git", ["for-each-ref"], { cwd: fork, encoding: "utf8" }), "");
+});
+
+test("the secret check needs no jq, and a check that cannot run stops the push", () => {
+  const bin = mkdtempSync(join(tmpdir(), "publish-bin-"));
+  const tool = (name, text) => { writeFileSync(join(bin, name), text); chmodSync(join(bin, name), 0o755); };
+  const env = { PATH: `${bin}:${process.env.PATH}` };
+  tool("jq", "#!/bin/sh\nexit 126\n");
+  const w = keyed("a.txt", { env });
+  refusedFor(w, w.push(), "a.txt");
+  const broken = (r, u) => {
+    assert.equal(r.code, 2);
+    assert.match(r.error, /secret check did not run/);
+    assert.equal(u.onOrigin("fix"), "");
+  };
+  const clean = world({ env });
+  tool("grep", "#!/bin/sh\nexit 2\n");
+  broken(clean.push(), clean);
+  rmSync(join(bin, "grep"));
+  for (const code of [0, 1, 127]) {
+    tool("bash", `#!/bin/sh\nexit ${code}\n`);
+    broken(clean.push(), clean);
+  }
+  rmSync(join(bin, "bash"));
+  assert.equal(clean.push().code, 0, "a clean branch still goes out");
+  assert.equal(clean.onOrigin("fix"), clean.head());
+});
+
+test("a missing guard script stops the push", () => {
+  const w = world();
+  const plugin = join(w.top, "plugin");
+  cpSync(resolve(dirname(CLI), ".."), join(plugin, "tools"), { recursive: true });
+  const r = spawnSync("node", [join(plugin, "tools", "run", "cli.mjs"), "push-branch", "docs/plans/x", "--json"], { cwd: w.cwd, encoding: "utf8", env: ENV });
+  assert.equal(r.status, 2);
+  assert.match(JSON.parse(r.stdout).error, /secret check did not run/);
+  assert.equal(w.onOrigin("fix"), "");
 });
 
 test("the configured push target is used: pushDefault, or the branch that tracks the open PR's head", () => {

@@ -12,7 +12,66 @@
 #
 # Exit 2 → blocks, stderr surfaces to the agent. Exit 0 → proceed. Fails open: any condition
 # it cannot evaluate is not a violation.
+#
+# `--push <commit> [<remote>]`, called by run/cli.mjs push-branch, fails closed instead: only exit 0 with
+# `clean` on stdout is a pass; exit 2 lists the matching paths, NUL-terminated.
 set -uo pipefail
+
+aws_key='AKIA[0-9A-Z]{16}'
+private_key='-----BEGIN ((RSA|EC|OPENSSH|DSA) )?PRIVATE KEY-----'
+assigned_secret='(api[_-]?key|secret|token|password)["'"'"']?\s*[:=]\s*["'"'"'][A-Za-z0-9+/_=-]{20,}["'"'"']'
+
+scan_push() {  # $1 = commit, $2 = remote name, $3 = empty work directory
+  local tmp=$3 commit refs="" oid path record parents code
+  local -a part
+  unset GREP_OPTIONS
+  export LC_ALL=C
+  commit=$(git rev-parse --verify -q "$1^{commit}") || return 3
+  mkdir "$tmp/blobs" || return 3
+  if [ -n "$2" ]; then
+    refs=$(git for-each-ref --count=1 --format='%(refname)' "refs/remotes/$2/") || return 3
+  fi
+  # Raw records: a `:` per parent, a mode and an object per version, a status; then the path.
+  if [ -n "$refs" ]; then
+    git --no-replace-objects rev-list "$commit" --not --remotes="$2" >"$tmp/commits" || return 3
+    git --no-replace-objects diff-tree --stdin --root -r -c --no-renames --no-commit-id --raw --no-abbrev -z \
+      <"$tmp/commits" >"$tmp/raw" || return 3
+  else
+    git --no-replace-objects ls-tree -r -z --full-tree "$commit" >"$tmp/tree" || return 3
+    while IFS= read -r -d '' record; do
+      read -r -a part <<<"${record%%$'\t'*}"
+      printf ':0 %s 0 %s A\0%s\0' "${part[0]}" "${part[2]}" "${record#*$'\t'}" || return 3
+    done <"$tmp/tree" >"$tmp/raw"
+  fi
+  while IFS= read -r -d '' record; do
+    IFS= read -r -d '' path || return 3
+    parents=${record%%[!:]*}
+    [ -n "$parents" ] || return 3
+    read -r -a part <<<"${record#"$parents"}"
+    [ "${#part[@]}" -eq $((2 * ${#parents} + 3)) ] || return 3
+    case "${part[${#parents}]}" in 160000 | 000000) continue ;; esac
+    oid=${part[2 * ${#parents} + 1]}
+    printf '%s\0%s\0' "$oid" "$path" >>"$tmp/files" || return 3
+    [ -e "$tmp/blobs/$oid" ] && continue
+    git --no-replace-objects cat-file blob "$oid" | tr -d '\0' >"$tmp/blobs/$oid" || return 3
+  done <"$tmp/raw"
+  grep -rlaE -e "$aws_key" -e "$private_key" "$tmp/blobs" >"$tmp/hits"; code=$?
+  [ "$code" -le 1 ] || return 3
+  grep -rlaEi -e "$assigned_secret" "$tmp/blobs" >>"$tmp/hits"; code=$?
+  [ "$code" -le 1 ] || return 3
+  [ -s "$tmp/hits" ] || { printf 'clean'; return 0; }
+  while IFS= read -r -d '' oid && IFS= read -r -d '' path; do
+    grep -qxF "$tmp/blobs/$oid" "$tmp/hits" && printf '%s\0' "$path"
+  done <"$tmp/files"
+  return 2
+}
+
+if [ "${1:-}" = "--push" ]; then
+  scan_dir=$(mktemp -d) || exit 3
+  trap 'rm -rf "$scan_dir"' EXIT
+  scan_push "${2:-}" "${3:-}" "$scan_dir"
+  exit $?
+fi
 
 payload=$(cat)
 command -v jq >/dev/null 2>&1 || exit 0
@@ -113,23 +172,9 @@ if [ "$noverify_hit" -eq 1 ]; then
   exit 2
 fi
 
-# `run/cli.mjs push-branch` pushes from the directory its leading `cd`s enter, so the check must run there.
-push_branch=0
-if printf '%s' "${cmd//\\$'\n'/ }" | grep -qE "run/cli\.mjs[\"']?[[:space:]]+[\"']?push-branch\b"; then
-  push_branch=1
-  rest=$cmd
-  cd_re=$'^[[:space:](]*cd[[:space:]]+("([^"]*)"|\'([^\']*)\'|([^][:space:];&|()"\'\\\\]+))[[:blank:]]*(&&|;|\n)'
-  while [[ $rest =~ $cd_re ]]; do
-    rest=${rest:${#BASH_REMATCH[0]}}
-    dir="${BASH_REMATCH[2]}${BASH_REMATCH[3]}${BASH_REMATCH[4]}"
-    [ -z "${BASH_REMATCH[4]}" ] || dir=${dir/#\~\//$HOME/}
-    cd "$dir" >/dev/null 2>&1 || break
-  done
-fi
-
 # Only continue past this point for commit/push/pr-create (the same three publishing
 # commands git-guard.sh gates).
-[ "$push_branch" -eq 1 ] || printf '%s' "$cmd" | grep -qE '(^|[;&|[:space:]])(git([[:space:]]+-[^[:space:]]+)*[[:space:]]+(commit|push)|gh[[:space:]]+pr[[:space:]]+create)\b' || exit 0
+printf '%s' "$cmd" | grep -qE '(^|[;&|[:space:]])(git([[:space:]]+-[^[:space:]]+)*[[:space:]]+(commit|push)|gh[[:space:]]+pr[[:space:]]+create)\b' || exit 0
 
 root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
 [ -n "$root" ] || exit 0
@@ -138,15 +183,13 @@ cd "$root" 2>/dev/null || exit 0
 files=""
 if printf '%s' "$cmd" | grep -qE '[[:space:]]commit\b'; then
   files=$(git diff --cached --name-only --diff-filter=ACM 2>/dev/null)
-  [ "$push_branch" -eq 1 ] && files+=$'\n'
-fi
-if [ "$push_branch" -eq 1 ] || ! printf '%s' "$cmd" | grep -qE '[[:space:]]commit\b'; then
+else
   upstream=$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)
   if [ -n "$upstream" ]; then
-    files+=$(git diff --name-only --diff-filter=ACM "${upstream}...HEAD" 2>/dev/null)
+    files=$(git diff --name-only --diff-filter=ACM "${upstream}...HEAD" 2>/dev/null)
   else
     base=$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || true)
-    [ -n "$base" ] && files+=$(git diff --name-only --diff-filter=ACM "${base}...HEAD" 2>/dev/null)
+    [ -n "$base" ] && files=$(git diff --name-only --diff-filter=ACM "${base}...HEAD" 2>/dev/null)
   fi
 fi
 [ -n "$files" ] || exit 0
@@ -161,13 +204,13 @@ check_file() {  # $1 = path
   local content
   content=$(cat "$1" 2>/dev/null) || return 0
 
-  printf '%s' "$content" | grep -qE 'AKIA[0-9A-Z]{16}' && \
+  printf '%s' "$content" | grep -qE "$aws_key" && \
     { printf '  %s  ✗ AWS access key ID pattern\n' "$1" >>"$report"; bad=1; }
 
-  printf '%s' "$content" | grep -qE -- '-----BEGIN ((RSA|EC|OPENSSH|DSA) )?PRIVATE KEY-----' && \
+  printf '%s' "$content" | grep -qE -- "$private_key" && \
     { printf '  %s  ✗ private key block\n' "$1" >>"$report"; bad=1; }
 
-  printf '%s' "$content" | grep -qEi '(api[_-]?key|secret|token|password)["'"'"']?\s*[:=]\s*["'"'"'][A-Za-z0-9+/_=-]{20,}["'"'"']' && \
+  printf '%s' "$content" | grep -qEi "$assigned_secret" && \
     { printf '  %s  ✗ assigned key/secret/token/password literal (20+ chars)\n' "$1" >>"$report"; bad=1; }
 }
 

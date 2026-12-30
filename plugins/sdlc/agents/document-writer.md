@@ -81,13 +81,14 @@ From then on (again not in docs repo mode), add each file you create or edit out
 
 3. **Push, then update the open PR or create one.** In docs repo mode that section decides; it uses
    only the "Otherwise" part, after its own push. `<slug>` is `{task_slug}`; `<url>` is the PR's `url`.
+   Run this as its own command, never chained with another:
    ```bash
    node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" push-branch "docs/plans/{task_slug}" --json
    ```
    If it exits non-zero, edit, comment on or create nothing: return `PR_URL` (the open PR's `url`, else
    `null`), `PUSH_REJECTED: <error>` and `FAILURE_REASON: code branch not pushed: <error>`.
    If a hook blocks this command before it runs, do the same with `a hook blocked push-branch` as the
-   `<error>`. Never work around the block and never push another way.
+   `<error>`. Never work around a block or a failed check, and never push another way.
 
    **`state` is `OPEN`** → update that PR, never create a second one:
    1. Write the template's sections for this run to `docs/plans/{task_slug}/05-section.md`, headings
