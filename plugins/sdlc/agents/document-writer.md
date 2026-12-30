@@ -68,7 +68,8 @@ From then on (again not in docs repo mode), add each file you create or edit out
 2. **Find the PR and commit the run's leftover files** (not in docs repo mode), after your last edit:
    1. `gh pr view --json state,url,body,headRefName,baseRefName,isCrossRepository > "docs/plans/{task_slug}/05-pr.json"`.
       The error "no pull requests found" means there is no PR. If `gh` is not installed (command not
-      found) and `mcp__github__create_pull_request` is available, go on as if there is no PR.
+      found) or logged out (exit code 4, the message names `gh auth login`), and
+      `mcp__github__create_pull_request` is available, go on as if there is no PR.
       On any other failure stop here: return the "PR creation failed" form with that reason.
    2. Write two files in `docs/plans/{task_slug}/`. `05-paths.txt`: every path a phase report (not a
       plan) names as created, changed, renamed or deleted, one per line, unquoted. `05-message.txt`: a
@@ -137,8 +138,10 @@ Only when your per-call context carries `docs_repo_rules` (with `docs_repo_branc
      submodule, never the base branch). **If the push is rejected**, skip steps 2 and 3, return
      that PR's `url` as `PR_URL`, and add the lines `PUSH_REJECTED: <reason>` and
      `FAILURE_REASON: code branch push rejected: <reason>`. The reason is the
-     exit code and git's own status, such as `[rejected] (non-fast-forward)` or `[remote rejected]
-     (hook declined)`. Copy no other output: a hook or a remote can print a secret.
+     exit code and git's own status word, `[rejected]` or `[remote rejected]`. Copy the text in
+     parentheses after it only when it is exactly `(non-fast-forward)`, `(fetch first)`,
+     `(hook declined)` or `(pre-receive hook declined)`; otherwise leave it out. Copy no other
+     output: a hook or a remote can print a secret.
   2. Regenerate the body from every run in `docs_repo_runs` (read each
      `"<worktree>/docs/plans/<run>/"` that exists) into
      `"<worktree>/docs/plans/{task_slug}/05-pr.md"` and apply it with

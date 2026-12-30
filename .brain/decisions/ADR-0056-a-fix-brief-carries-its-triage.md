@@ -111,8 +111,8 @@ Known limits:
 - Docs repo mode does not use the commands of decision 12. It commits the docs worktree with
   `git add -A`, runs a plain `git push` and regenerates the whole pull request text. There the output
   rule and the base-branch rule are instructions only. The push check of decision 10 still applies.
-- With only the GitHub MCP tool, an
-  existing pull request is not updated.
+- With only the GitHub MCP tool (`gh` missing or logged out), an existing pull request is not updated.
+- The scope check needs git 2.31. With an older git security always runs and the push check asks.
 - A misspelt recipe name in `scope_limits` is ignored silently, and `"*"` is not supported.
 - The secret guard of `push-branch` also stops on a key that a later commit of the branch removed. Only
   the user can resolve that, by rewriting the branch or pushing it. The hook for a plain `git push` keeps

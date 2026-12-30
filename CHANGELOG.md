@@ -25,6 +25,7 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 - For recipes with a scope, the run checks its commits for secret words before the push. An unresolved
   one asks; a headless run stops with nothing pushed.
 - When a run is resumed before its documentation phase finished, a security skip is judged again.
+- `quick-fix` needs git 2.31.0 or newer; the documentation phase's commit step needs 2.25.0.
 - `run/cli.mjs` commands `scope`, `leftovers`, `push-branch` and `pr-body`.
 
 ### Changed
@@ -32,6 +33,8 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 These apply to existing recipes too; their phases and selection stay the same. The three items about
 the documentation phase describe runs outside docs repo mode, which keeps its own PR steps.
 
+- With the GitHub MCP tool available, a logged-out `gh` no longer stops the documentation phase; it is
+  treated like a missing one.
 - The documentation phase updates the branch's open pull request instead of trying to create a second
   one: it adds or replaces this run's section, leaves the rest of the text as it was, and posts one
   comment per run with that run's summary.

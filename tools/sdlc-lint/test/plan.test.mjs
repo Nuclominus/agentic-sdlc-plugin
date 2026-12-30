@@ -2659,12 +2659,19 @@ test("a missing gh is no lookup failure where the GitHub MCP tool can create the
   const steps = writerSteps();
   const lookup = between(steps, "gh pr view --json state,url,body", "2. Write two files");
   assert.match(lookup, /`gh` is not installed[^]*`mcp__github__create_pull_request` is available[^]*go on as if there is no PR/);
+  assert.match(lookup, /logged out \(exit code 4[^]*`gh auth login`[^]*`mcp__github__create_pull_request` is available/);
   assert.match(lookup, /any other failure[^]*stop here/i);
   assert.ok(lookup.indexOf("not installed") < lookup.search(/any other failure/i));
   const create = steps.slice(steps.indexOf("**Otherwise**"));
   assert.match(create, /refuses because an open PR for the branch exists, do not retry[^]*`PR_URL`[^]*the "PR creation failed" form/);
   assert.ok(steps.indexOf("push-branch") < steps.indexOf("**Otherwise**"), "the push, and the check before it, come first either way");
   assert.match(agentText("document-writer"), /^tools: \[.*mcp__github__create_pull_request/m);
+});
+
+test("docs repo mode copies only git's own push reasons", () => {
+  const docs = between(agentText("document-writer"), "## Docs repo mode", "## PR description template");
+  for (const reason of ["non-fast-forward", "fetch first", "hook declined", "pre-receive hook declined"]) assert.ok(docs.includes(`\`(${reason})\``), reason);
+  assert.match(docs, /only when it is exactly[^]*otherwise leave it out/);
 });
 
 test("the writer lists the files it edits itself, and the lookup tells a fork's pull request", () => {
