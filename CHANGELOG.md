@@ -4,6 +4,8 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 ## [Unreleased]
 
+## [4.9.0] — 2026-12-31
+
 `sdlc` `3.9.1` → `3.10.0`, `android-foundation` `3.5.1` → `3.6.0`.
 
 ### Added
