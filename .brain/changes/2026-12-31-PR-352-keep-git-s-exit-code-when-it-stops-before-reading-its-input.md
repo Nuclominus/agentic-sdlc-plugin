@@ -14,7 +14,21 @@ files_changed: 2
 
 ## Summary
 
-The documentation phase's git commands could lose git's exit code, so a user with an old git might not be told to update it. One test failed now and then in CI for the same reason.
+The documentation phase could lose git's exit code, so a user with a git that is too old might be told
+only that git "did not run to its end" instead of to update it. A test failed now and then on Linux for
+the same reason and turned CI on `develop` red twice.
+
+## What changed
+
+- **Cause**: some git calls in `plugins/sdlc/tools/run/publish.mjs` get a list of paths on stdin. A git
+  that fails before it read the whole list can leave the write with `EPIPE`. Node returns that error
+  together with the real exit code, and `run` looked only at the error.
+- **Fix**: `EPIPE` with a non-zero exit code is judged by the exit code. `EPIPE` with exit code 0 still
+  counts as a failure, because git did not read all of its input.
+- **Secret guard**: its call before the push follows the same rule. Any failure there still stops the
+  push; only the message can differ.
+- **Test**: the new test sends more paths than a pipe holds, so the break happens every time.
+- **Versions**: none bumped; the code is new in the unreleased `sdlc` 3.10.0.
 
 ## Changed areas
 
@@ -22,7 +36,10 @@ The documentation phase's git commands could lose git's exit code, so a user wit
 
 ## Decisions & rationale
 
-- _Enrich: record or link the decision behind this change, e.g. `decisions/ADR-XXXX`._
+- No ADR: a bug fix that changes no design. The git code it fixes comes from
+  [[decisions/ADR-0056-a-fix-brief-carries-its-triage]].
+- Same mistake as in the doctor's `jq` check, fixed in
+  [[changes/2026-12-31-PR-350-judge-a-jq-that-ignores-its-input-by-its-exit-code]].
 
 ## Planning
 
