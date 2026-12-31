@@ -4,6 +4,7 @@
 
 | Date | PR | Type | Roadmap | Note |
 |------|----|------|---------|------|
+| 2026-12-31 | #350 | `fix` | — | [[changes/2026-12-31-PR-350-judge-a-jq-that-ignores-its-input-by-its-exit-code]] |
 | 2026-12-30 | #346 | `feat` | — | [[changes/2026-12-30-PR-346-report-a-jq-that-is-missing-or-cannot-run]] |
 | 2026-12-30 | #344 | `feat` | — | [[changes/2026-12-30-PR-344-pick-the-recipe-from-a-brief-s-triage-and-add-quick-fix]] |
 | 2026-12-30 | #343 | `chore` | — | [[changes/2026-12-30-PR-343-stop-pinning-versions-of-external-plugins-and-skill-catalogs]] |
