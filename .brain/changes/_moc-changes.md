@@ -4,6 +4,7 @@
 
 | Date | PR | Type | Roadmap | Note |
 |------|----|------|---------|------|
+| 2026-12-31 | #355 | `docs` | — | [[changes/2026-12-31-PR-355-point-links-at-the-renamed-repository]] |
 | 2026-12-31 | #352 | `fix` | — | [[changes/2026-12-31-PR-352-keep-git-s-exit-code-when-it-stops-before-reading-its-input]] |
 | 2026-12-31 | #350 | `fix` | — | [[changes/2026-12-31-PR-350-judge-a-jq-that-ignores-its-input-by-its-exit-code]] |
 | 2026-12-31 | #345 | `feat` | — | [[changes/2026-12-31-PR-345-drive-devices-with-android-input-and-expose-testtags]] |
