@@ -89,7 +89,8 @@ When the vault is absent, review against the codebase's own established patterns
 - `DisposableEffect` cleans up subscriptions.
 - **testTags**: every non-decorative component (interactive, asserted, scrollable + its items,
   screen root, dialogs) carries a `testTag` from the central `TestTag` object — no inline
-  `testTag("literal")`, no localized text as a selector. Exemptions are limited to decoration
+  `testTag("literal")`, no localized text as a selector. A new window (activity root, dialog, bottom
+  sheet, popup) sets `testTagsAsResourceId = true`. Exemptions are limited to decoration
   (Divider, Spacer, guidelines, decorative Icon/Image). New or changed tags are reflected in
   `.obsidian-vault/architecture/ui-patterns.md`. Convention: the `android-compose-ui` skill
   § Test tags.

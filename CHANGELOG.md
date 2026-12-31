@@ -40,6 +40,18 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
   instead of comparing it with the matrix. In its JSON, `skill_catalogs[].version` is now a string
   and `latest` is new.
 - The dependency preflight prints the installed version of every plugin.
+- **Device work uses `android input`** instead of `adb shell input` when the `android` CLI supports
+  it. The `android-e2e` skill documents selectors, waiting and exact matching; `adb shell input`
+  stays as the fallback.
+- **`testTag`s must be visible outside Compose.** `android-compose-ui` now requires
+  `testTagsAsResourceId = true` at the root of every window, and `android-review` checks it. Without
+  it, Maestro `id:` and the `android` CLI cannot see the tags.
+
+### Fixed
+
+- `android-e2e` warns that `android layout` and `android input` leave a helper on the device that
+  stops Maestro from starting, and gives the command that releases it.
+- References to `references/interact.md`, which the upstream `android-cli` skill no longer ships.
 
 The items below apply to existing recipes too; their phases and selection stay the same. The three items about
 the documentation phase describe runs outside docs repo mode, which keeps its own PR steps.

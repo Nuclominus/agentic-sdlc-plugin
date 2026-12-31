@@ -265,7 +265,8 @@ role_expertise:
       (libs.versions.toml), pinned. Respect the existing module structure. Secrets via
       BuildConfig/local.properties, never in source. Every non-decorative composable gets a testTag
       from the central TestTag object — no inline literals — and any added or changed tag is
-      mirrored into the vault's ui-patterns index. Use the project's logging library, never
+      mirrored into the vault's ui-patterns index. Every new window (activity root, dialog, sheet,
+      popup) sets testTagsAsResourceId = true. Use the project's logging library, never
       android.util.Log or println. Compile check: the variant task, e.g. ./gradlew
       :app:compile<Flavor>DebugKotlin — a bare compileDebugKotlin silently skips a flavored :app —
       one attempt; the test phase iterates.
@@ -331,9 +332,9 @@ role_expertise:
       Maestro `waitForAnimationToEnd`. Accessibility is part of the pass: contentDescription on
       informative images, 48dp tap targets, semantics on custom interactive composables, never colour
       alone. Instrumented tests need a device or emulator; when none is available, say so rather than
-      reporting an untested pass. With `android` on PATH, drive devices with it (android-cli skill);
-      adb only for `pm clear`, `shell input`, `am start` and logcat, and `pm clear` after any
-      downgrade install. Without it, use adb.
+      reporting an untested pass. With `android` on PATH, drive devices with it (android-e2e
+      skill, Driving a device); adb only for what the installed CLI has no command for, and
+      `pm clear` after any downgrade install. Without it, use adb.
     rules:
       - { path: rules/snippets/gradle-commands.md, note: "instrumented / assemble task names" }
     skills:
@@ -399,8 +400,8 @@ role_expertise:
       composable parameter behind excess recomposition; a missing rememberSaveable behind state lost
       on rotation; a Context or Activity held by a singleton behind a leak. A prescribed fix must
       introduce no `!!`, `GlobalScope`, `runBlocking`, or suspend call in a composable body.
-      With `android` on PATH, reproduce on a device with it (android-cli skill); adb only for
-      `pm clear`, `shell input`, `am start`, logcat and heap dumps. Without it, use adb.
+      With `android` on PATH, reproduce on a device with it (android-e2e skill, Driving a
+      device); adb only for what the installed CLI has no command for. Without it, use adb.
     rules:
       - { path: rules/logging.md, note: "log tags and Logcat filters" }
       - { path: rules/snippets/non-negotiable.md, note: "what a prescribed fix must not introduce" }

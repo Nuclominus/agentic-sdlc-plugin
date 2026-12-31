@@ -157,8 +157,10 @@ maestro --device <device_id> test .maestro/flows/
 ```
 
 Maestro `id:` values are the `testTag` **value** column from
-`.obsidian-vault/architecture/ui-patterns.md` (e.g. `login.email`); they resolve to Compose
-`Modifier.testTag(...)`. Coordinate any missing tag with the development phase.
+`.obsidian-vault/architecture/ui-patterns.md` (e.g. `login.email`). They match a Compose
+`Modifier.testTag(...)` only where the app sets `testTagsAsResourceId = true` (the
+`android-compose-ui` skill § Test tags); Compose UI Test needs no such flag. Coordinate a missing tag
+or a missing flag with the development phase.
 
 ## Accessibility — Compose semantics
 
@@ -197,23 +199,55 @@ maestro test .maestro/flows/
 ## Driving a device
 
 When the `android` binary is on PATH, drive physical and virtual test devices with it (the
-`android-cli` skill). Read the skill's `references/interact.md` before the first device command.
+`android-cli` skill). Pass `--device <serial>` on every command; `adb devices` lists the serials.
 
 ```bash
 android info
 android install --device <serial> --apks app-debug.apk --install-options=-r,-d   # -d: versionCode downgrade
 adb -s <serial> shell pm clear <applicationId>   # after a downgrade, before the first launch
 android run --device <serial> --apks app-debug.apk
-android layout --device <serial> --pretty
-android screen capture --device <serial> -o screen.png
+android layout --device <serial> --flat           # UI as JSON: text, resource-id, state, bounds
+android screen capture --device <serial> -o screen.png   # only when the layout is not enough
 ```
 
 `-r` keeps the installed build's data, so a downgrade without `pm clear` launches the older build on
 the newer schema and crashes for a reason the change under test did not cause.
 
-`adb` stays for what the CLI has no command for: `shell pm clear`, `shell input`, `shell am start`
-(intents and deep links) and `logcat`. Without the `android` binary, fall back to `adb install -r`,
-`adb shell am start` and `adb exec-out screencap -p`. Maestro stays the flow runner.
+Act on elements by selector, never by coordinates read off a screenshot. The `android-cli` skill still
+describes `adb shell input` with coordinates and `%s` for spaces: for input, this section wins, and
+`android input text` takes plain spaces.
+
+```bash
+android input --device <serial> tap "id=login.submit" --wait=3000
+android input --device <serial> text "qa@example.com" "id=login.email"    # replaces the field's text
+android input --device <serial> scroll "id=effects.list" --dir=down --until="id=/^effects\.item\.26$/"
+android input --device <serial> key BACK
+```
+
+- Selector fields: `id`, `text`, `desc`, `class`, plus booleans such as `enabled=true`. Join several
+  with commas.
+- A plain value is a case-insensitive substring: `id=effects.item.2` also matches `effects.item.26`.
+  Use a `/regex/` for an exact match.
+- No match exits 1 with `no_matches`. `--wait=<ms>` waits for the element, so no `sleep` is needed.
+- Chain a known sequence into one Bash call, then read `layout` once to verify the result.
+- `layout` shows no `resource-id` for a tagged element → the app does not set `testTagsAsResourceId`.
+  Flag it to the development phase; until it is fixed, `text` or `desc` may drive an
+  exploratory `android input` session only. Committed tests and Maestro flows wait for the fix; never
+  give them a text matcher.
+
+**One automation tool per device at a time.** `android layout` and `android input` leave a helper
+running on the device that holds Android's only UiAutomation slot, so a Maestro run started after
+them fails with `Maestro Android driver did not start up in time`. Release the slot first:
+
+```bash
+adb -s <serial> shell am force-stop com.android.cli.interact.instrumentation
+```
+
+`adb` stays for what the CLI has no command for: `shell pm clear`, `shell am start` (intents and deep
+links), `shell settings put system user_rotation 0|1` (after `accelerometer_rotation 0`) and
+`logcat` (`-d -b crash` for the last crash). Without the `android` binary, or when its version has no
+`android input`, fall back to `adb install -r`, `adb shell am start`, `adb shell input` and
+`adb exec-out screencap -p`. Maestro stays the flow runner.
 
 ## Android E2E quality checklist
 
@@ -224,6 +258,7 @@ the newer schema and crashes for a reason the change under test did not cause.
       literals or localised text
 - [ ] Every non-decorative component under test carries a `testTag`; gaps flagged to the
       development phase
+- [ ] `testTag`s are visible as `resource-id` on the device wherever Maestro or `android input` uses `id`
 - [ ] Accessibility audit passes (content descriptions, 48dp targets, TalkBack)
 - [ ] Tests run against the project's debug variant
 - [ ] No `Thread.sleep` — use Compose `waitUntil { … }` / Maestro `waitForAnimationToEnd`

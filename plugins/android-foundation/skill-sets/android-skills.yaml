@@ -83,7 +83,7 @@ skills:
   - id: android-cli
     upstream_path: devtools/android-cli
     category: tooling
-    summary: The `android` CLI — create, describe, sdk, emulator, run, screen, layout, studio, docs, skills
+    summary: The `android` CLI — create, describe, sdk, emulator, run, screen, layout, input, studio, docs, skills
     requires_tools: [android]
     roles:
       business-analyst:
@@ -95,13 +95,13 @@ skills:
       tester:
         when: "when a test API needs grounding in `android docs search|fetch`"
       qa-engineer:
-        when: "when verifying on a device — `android emulator`, `run`, `screen capture|resolve`, `layout` — or grounding in `android docs`"
+        when: "when verifying on a device — `android emulator`, `run`, `layout`, `input`, `screen capture|resolve` — or grounding in `android docs`"
       security-analyst:
         when: "when a platform-security claim needs grounding in `android docs search|fetch`; read-only — no `run`, `create` or `sdk`"
       document-writer:
         when: "when documenting an Android API and the reference needs `android docs` grounding"
       debugger:
-        when: "when reproducing on a device — `android run`, `emulator`, `screen capture`, `layout` — or grounding a hypothesis in `android docs`"
+        when: "when reproducing on a device — `android run`, `emulator`, `layout`, `input`, `screen capture` — or grounding a hypothesis in `android docs`"
       devops:
         when: "when managing the toolchain — `android sdk`, `studio version-lookup`, `init`, `update`, `info`, `skills`"
       cicd:
