@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/Nuclominus/Agentic-SDLC-Pluguin/schemas/checkpoint.schema.json",
+  "$id": "https://github.com/Nuclominus/agentic-sdlc-plugin/schemas/checkpoint.schema.json",
   "title": "SDLC Phase Checkpoint",
   "description": "One completed unit of pipeline work, written atomically after a phase (or aspect, or dev planning pass) finishes. Structurally a telemetry phases[] element plus output_file + completed_at, so Step 5 assembles _telemetry.json from these files without drift.",
   "type": "object",

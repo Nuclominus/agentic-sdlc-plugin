@@ -23,10 +23,10 @@ install, optional dependencies, and requirements.
 
 ```bash
 # Stable channel (recommended) — pinned to the `release` branch
-/plugin marketplace add Nuclominus/Agentic-SDLC-Pluguin@release
+/plugin marketplace add Nuclominus/agentic-sdlc-plugin@release
 
 # Bleeding edge — tracks the default branch (`develop`)
-/plugin marketplace add Nuclominus/Agentic-SDLC-Pluguin
+/plugin marketplace add Nuclominus/agentic-sdlc-plugin
 
 # or for local development:
 /plugin marketplace add /path/to/Agentic-SDLC-Plugin

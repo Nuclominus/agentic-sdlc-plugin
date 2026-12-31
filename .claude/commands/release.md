@@ -6,7 +6,7 @@ argument-hint: "[patch|minor|major|X.Y.Z]"
 # /release
 
 Moves the stable install channel forward. Users who added the marketplace with
-`/plugin marketplace add Nuclominus/Agentic-SDLC-Pluguin@release` install and update from the
+`/plugin marketplace add Nuclominus/agentic-sdlc-plugin@release` install and update from the
 `release` branch; this command is the only thing that moves it. The flow: refresh the roadmap
 board and promote the changelog, bump the top-level `version` in
 `.claude-plugin/marketplace.json` on `develop`, fast-forward `release` to that commit, tag it, and

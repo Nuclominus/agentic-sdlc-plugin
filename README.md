@@ -3,8 +3,8 @@
 </h1>
 
 <p>
-  <a href="https://github.com/Nuclominus/agentic-sdlc-pluguin/releases/latest"><img src="https://img.shields.io/github/v/release/Nuclominus/agentic-sdlc-pluguin?label=release&color=3ddc84" alt="Latest release"></a>
-  <a href="https://github.com/Nuclominus/agentic-sdlc-pluguin/actions/workflows/ci.yml"><img src="https://github.com/Nuclominus/agentic-sdlc-pluguin/actions/workflows/ci.yml/badge.svg?branch=develop" alt="CI"></a>
+  <a href="https://github.com/Nuclominus/agentic-sdlc-plugin/releases/latest"><img src="https://img.shields.io/github/v/release/Nuclominus/agentic-sdlc-plugin?label=release&color=3ddc84" alt="Latest release"></a>
+  <a href="https://github.com/Nuclominus/agentic-sdlc-plugin/actions/workflows/ci.yml"><img src="https://github.com/Nuclominus/agentic-sdlc-plugin/actions/workflows/ci.yml/badge.svg?branch=develop" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-007ec6" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/agents-13-24292f" alt="13 agents">
   <img src="https://img.shields.io/badge/security-MASVS%20%2F%20MASTG-9a6700" alt="MASVS / MASTG security audit">
@@ -38,7 +38,7 @@ Everything is discovered by glob — manifests, workflows, dependencies. Full co
 
 ```bash
 # Add the marketplace — pinned to the stable release channel
-/plugin marketplace add Nuclominus/Agentic-SDLC-Pluguin@release
+/plugin marketplace add Nuclominus/agentic-sdlc-plugin@release
 
 # Install Android Foundation (the sdlc core installs as a dependency)
 /plugin install android-foundation@agentic-sdlc

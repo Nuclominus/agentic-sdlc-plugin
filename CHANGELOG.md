@@ -4,6 +4,14 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 ## [Unreleased]
 
+`sdlc` `3.10.0` → `3.10.1`, `android-foundation` `3.6.0` → `3.6.1`, `sdlc-status` `0.1.2` → `0.1.3`.
+
+### Changed
+
+- **The repository is now `Nuclominus/agentic-sdlc-plugin`.** Install commands, badges, plugin
+  homepages and schema ids use the new name. A marketplace added under the old name keeps working
+  through GitHub's redirect.
+
 ## [4.9.0] — 2026-12-31
 
 `sdlc` `3.9.1` → `3.10.0`, `android-foundation` `3.5.1` → `3.6.0`.
