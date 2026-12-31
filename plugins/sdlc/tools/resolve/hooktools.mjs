@@ -27,9 +27,10 @@ export function findOnPath(name, env = process.env) {
 }
 
 /** Null when `path` parses JSON like a jq; otherwise the reason it does not. */
-export function jqFailure(path) {
-  const r = spawnSync(path, ["-r", ".ok"], { input: '{"ok":"yes"}', encoding: "utf8", timeout: 5000 });
-  if (r.error) {
+export function jqFailure(path, input = '{"ok":"yes"}') {
+  const r = spawnSync(path, ["-r", ".ok"], { input, encoding: "utf8", timeout: 5000 });
+  // EPIPE only says that it exited before reading the input; its exit code is still there.
+  if (r.error && r.error.code !== "EPIPE") {
     if (r.error.errno === EBADARCH) return "built for another CPU architecture";
     if (r.error.code === "ENOEXEC") return "not an executable for this system";
     if (r.error.code === "ETIMEDOUT") return "did not answer within 5 seconds";

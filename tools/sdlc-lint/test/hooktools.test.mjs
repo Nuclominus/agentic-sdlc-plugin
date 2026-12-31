@@ -58,6 +58,12 @@ test("a jq that starts but fails or answers wrongly is broken, with the reason",
   assert.match(jqFailure(bin(dir, "c", "#!/bin/sh\necho no\n")), /wrong answer/);
 }));
 
+test("a jq that exits without reading its input is judged by its exit code, not by the broken pipe", () => scratch((dir) => {
+  const input = `{"ok":"yes"}${" ".repeat(5e6)}`;
+  assert.equal(jqFailure(bin(dir, "a", "#!/bin/sh\nexit 4\n"), input), "exit code 4");
+  assert.equal(jqFailure(bin(dir, "b", "#!/bin/sh\necho 'boom' >&2\nexit 3\n"), input), "boom");
+}));
+
 test("affected hooks come from the enabled plugins' scripts; comments and disabled plugins do not count", () => scratch((dir) => {
   const plugin = (name, files) => {
     mkdirSync(join(dir, name, "hooks"), { recursive: true });
