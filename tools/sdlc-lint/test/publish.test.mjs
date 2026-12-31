@@ -518,6 +518,22 @@ test("an option this git does not know is named as an old git, any other failure
   assert.doesNotMatch(other.commit(["seed.txt"]).warnings.join(), /too old/);
 });
 
+test("a git that stops before it read its whole input is judged by its exit code", () => {
+  const env = oldGit("2.24.1", "--pathspec-from-file", 129);
+  const w = world({ env });
+  w.start();
+  const paths = Array.from({ length: 2500 }, (_, i) => `${"d".repeat(200)}/${i}${"f".repeat(200)}`);
+  for (const p of paths) w.write(p, "");
+  writeFileSync(join(w.dir, "05-own.txt"), "");
+  writeFileSync(join(w.dir, "05-paths.txt"), paths.join("\n"));
+  writeFileSync(join(w.dir, "05-message.txt"), "fix: many\n");
+  const out = join(w.top, "out.json");
+  spawnSync("sh", ["-c", `node "$1" leftovers docs/plans/x --commit --json >"$2"`, "sh", CLI, out], { cwd: w.cwd, env: { ...ENV, ...env } });
+  const r = JSON.parse(readFileSync(out, "utf8"));
+  assert.equal(r.committed.length, paths.length);
+  assert.match(r.warnings.join(), /exit code 129[^]*git 2\.24\.1 is too old/);
+});
+
 test("no call needs an option newer than the documented git", () => {
   const w = world({ env: oldGit("2.25.0", "--no-relative", 129) });
   w.start();
