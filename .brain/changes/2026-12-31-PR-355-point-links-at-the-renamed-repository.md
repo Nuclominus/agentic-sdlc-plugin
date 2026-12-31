@@ -14,16 +14,30 @@ files_changed: 20
 
 ## Summary
 
-The repository was renamed to `Nuclominus/agentic-sdlc-plugin`. Install commands, badges, plugin homepages, issue links and schema ids now use the new name instead of relying on GitHub's redirect.
+The GitHub repository was renamed to `Nuclominus/agentic-sdlc-plugin`. Everything a reader or a tool
+follows today now names it directly. The old address still redirects, but the redirect ends if a new
+repository ever takes the old name.
+
+## What changed
+
+- **Docs**: install commands, badges, the banner, issue links, the `/release` command, the roadmap
+  board's PR links and [[architecture/pipeline-orchestrator]].
+- **Metadata**: `homepage` in the three plugin manifests, `$id` in the six schemas this repository
+  names as its own, and the `$schema` value `/sdlc:model-config` writes. No code reads these values,
+  so an existing `model.local.json` stays valid.
+- **Unchanged**: released changelog sections and older change notes, which are history; local folder
+  paths; the marketplace name `agentic-sdlc`; the `create-pluguin` skill name.
+- **Versions**: `sdlc` 3.10.1, `android-foundation` 3.6.1, `sdlc-status` 0.1.3 (unreleased).
 
 ## Changed areas
 
 - [[components/android-foundation]]
 - [[components/sdlc]]
+- [[components/sdlc-status]]
 
 ## Decisions & rationale
 
-- _Enrich: record or link the decision behind this change, e.g. `decisions/ADR-XXXX`._
+- No ADR. A rename with no design choice behind it.
 
 ## Planning
 
