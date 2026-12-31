@@ -14,7 +14,19 @@ files_changed: 2
 
 ## Summary
 
-The doctor's `jq` check could report a broken pipe instead of the real reason, and its test failed now and then in CI.
+The `jq` check of `/sdlc:doctor`, added in PR #346, could report a broken pipe instead of the real reason
+a `jq` does not work. Its test failed now and then on Linux for the same reason, and CI on `develop` went
+red once.
+
+## What changed
+
+- **Cause**: the check feeds `jq` one line on stdin. A `jq` that exits without reading it can leave the
+  write with `EPIPE`. Node returns that error together with the real exit code, and `jqFailure` in
+  `plugins/sdlc/tools/resolve/hooktools.mjs` looked only at the error.
+- **Fix**: `EPIPE` alone no longer counts as the failure. The exit code, stderr or answer decides.
+- **Test**: `jqFailure` takes the input as an optional argument, so the new test sends more than a pipe
+  holds and gets `EPIPE` every time instead of now and then.
+- **Versions**: none bumped; the check is new in the unreleased `sdlc` 3.10.0.
 
 ## Changed areas
 
@@ -22,7 +34,7 @@ The doctor's `jq` check could report a broken pipe instead of the real reason, a
 
 ## Decisions & rationale
 
-- _Enrich: record or link the decision behind this change, e.g. `decisions/ADR-XXXX`._
+- No ADR: a bug fix that changes no design.
 
 ## Planning
 
