@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/Nuclominus/Agentic-SDLC-Pluguin/schemas/run.schema.json",
+  "$id": "https://github.com/Nuclominus/agentic-sdlc-plugin/schemas/run.schema.json",
   "title": "SDLC Resolved Run Manifest",
   "description": "The resolved phase DAG for one pipeline run, persisted once at Step 3 start so --resume (and sdlc-lint resume) can compute the re-entry point without re-resolving the workflow.",
   "type": "object",

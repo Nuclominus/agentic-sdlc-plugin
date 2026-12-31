@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/Nuclominus/Agentic-SDLC-Pluguin/schemas/manifest.schema.json",
+  "$id": "https://github.com/Nuclominus/agentic-sdlc-plugin/schemas/manifest.schema.json",
   "title": "SDLC Plugin Manifest",
   "description": "Schema for plugins/<name>/manifest.yaml — the machine-read declarative profile the pipeline-orchestrator consumes (human docs live in the plugin README.md). `kind: foundation` is a stack provider that owns platform aspects and drives phases; `kind: framework` is an additive library provider that enriches existing phases. A foundation may also declare `frameworks` (ADR-0026): an array of embedded framework rows the resolver synthesizes into ordinary framework records at load time, so a foundation can host its own additive libraries without a separate installed plugin per library. The aspect enums ($defs.platformAspect / functionalAspect) MIRROR plugins/sdlc/config/aspects.yaml — keep them in sync.",
   "type": "object",

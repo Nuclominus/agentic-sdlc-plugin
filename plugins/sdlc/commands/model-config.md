@@ -46,7 +46,7 @@ frontmatter → sonnet`. This command only edits config — it never runs the pi
    `description`; set `default` (or remove it if the user skipped), and merge `agents` entries (update
    in place, drop entries the user set to "Keep"/removed). Never touch unrelated content. If the file
    did not exist, create it with the `$schema` pointer:
-   `"$schema": "https://github.com/Nuclominus/Agentic-SDLC-Pluguin/schemas/model-local.schema.json"`.
+   `"$schema": "https://github.com/Nuclominus/agentic-sdlc-plugin/schemas/model-local.schema.json"`.
 
 7. **Validate & report.** Ensure every written tier is one of `pipeline_tiers`; if the user somehow
    supplied an invalid one via "Other", warn and re-ask. Print the final table and the next step.
@@ -55,7 +55,7 @@ frontmatter → sonnet`. This command only edits config — it never runs the pi
 
 ```json
 {
-  "$schema": "https://github.com/Nuclominus/Agentic-SDLC-Pluguin/schemas/model-local.schema.json",
+  "$schema": "https://github.com/Nuclominus/agentic-sdlc-plugin/schemas/model-local.schema.json",
   "default": "haiku",
   "agents": {
     "business-analyst": "sonnet",

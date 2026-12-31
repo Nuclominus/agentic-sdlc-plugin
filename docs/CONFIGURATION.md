@@ -242,7 +242,7 @@ post_pipeline_checks:               # keep the flavor-aware compile gate, drop l
   - sh "${CLAUDE_PLUGIN_ROOT}/scripts/gradle-variant-check.sh" compile
 ```
 
-[#238]: https://github.com/Nuclominus/agentic-sdlc-pluguin/issues/238
+[#238]: https://github.com/Nuclominus/agentic-sdlc-plugin/issues/238
 
 ### Docs repository and worktrees
 
@@ -487,7 +487,7 @@ honoured for seven releases. The supported set is exactly: `active_policy`, `act
 `post_pipeline_checks`, `runs_archive`, `runs_archive_max_file_mb`, `scope_limits`, `sensitive_paths`,
 `skip_phases`, `worktrees_dir`.
 
-[#197]: https://github.com/Nuclominus/agentic-sdlc-pluguin/issues/197
+[#197]: https://github.com/Nuclominus/agentic-sdlc-plugin/issues/197
 
 ---
 

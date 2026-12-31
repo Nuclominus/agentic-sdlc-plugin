@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/Nuclominus/Agentic-SDLC-Pluguin/schemas/skill-set.schema.json",
+  "$id": "https://github.com/Nuclominus/agentic-sdlc-plugin/schemas/skill-set.schema.json",
   "title": "SDLC skill set (per-role matrix for an external skill catalog)",
   "description": "ADR-0036: the ONE place a plugin assigns the skills of an external catalog (e.g. Google's android/skills) to core roles. Every catalog skill appears exactly once, either with `roles` or with an `unassigned` reason. Each category lists the only roles its skills may be assigned to — the scope guard `sdlc-lint skill-sets` enforces. Role names are validated against the core roster by lint, not here, so the schema never duplicates the roster.",
   "type": "object",

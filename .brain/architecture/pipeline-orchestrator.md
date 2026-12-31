@@ -141,7 +141,7 @@ that reads `model:` from the agent frontmatter and rewrites the Agent call).
 
 ```bash
 # Install
-/plugin marketplace add Nuclominus/Agentic-SDLC-Pluguin
+/plugin marketplace add Nuclominus/agentic-sdlc-plugin
 /plugin install android-foundation@agentic-sdlc     # pulls sdlc core as a dependency
 /plugin install retrofit-plugin@agentic-sdlc        # optional; auto-activates when Retrofit is detected
 

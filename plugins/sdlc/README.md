@@ -125,7 +125,7 @@ Create `<repo_root>/.sdlc/model.local.json` (or run `/sdlc:model-config`):
 
 ```json
 {
-  "$schema": "https://github.com/Nuclominus/Agentic-SDLC-Pluguin/schemas/model-local.schema.json",
+  "$schema": "https://github.com/Nuclominus/agentic-sdlc-plugin/schemas/model-local.schema.json",
   "default": "haiku",
   "agents": {
     "business-analyst": "sonnet",

@@ -9,8 +9,8 @@ builds on it.
 
 ### Arms
 
-- **Arm A** — `sdlc@1.9.1`, plugin built from `Nuclominus/Agentic-SDLC-Pluguin@develop`.
-- **Arm B** — `sdlc@1.10.0`, plugin built from `Nuclominus/Agentic-SDLC-Pluguin@feat/e2-read-discipline`
+- **Arm A** — `sdlc@1.9.1`, plugin built from `Nuclominus/agentic-sdlc-plugin@develop`.
+- **Arm B** — `sdlc@1.10.0`, plugin built from `Nuclominus/agentic-sdlc-plugin@feat/e2-read-discipline`
   (pushed; PR #68 open against `develop`).
 - Discriminating fact: `skills/pipeline-orchestrator/SKILL.md` contains a
   "Read discipline:" paragraph in arm B, absent in arm A.
@@ -61,14 +61,14 @@ Create each and add the marketplace **ref-pinned to the exact branch**, with
 # Arm A — develop
 mkdir -p /Users/roman/bench-env/arm-a
 CLAUDE_CONFIG_DIR=/Users/roman/bench-env/arm-a \
-  claude plugin marketplace add "Nuclominus/Agentic-SDLC-Pluguin#develop"
+  claude plugin marketplace add "Nuclominus/agentic-sdlc-plugin#develop"
 CLAUDE_CONFIG_DIR=/Users/roman/bench-env/arm-a \
   claude plugin install sdlc@agentic-sdlc
 
 # Arm B — feat/e2-read-discipline
 mkdir -p /Users/roman/bench-env/arm-b
 CLAUDE_CONFIG_DIR=/Users/roman/bench-env/arm-b \
-  claude plugin marketplace add "Nuclominus/Agentic-SDLC-Pluguin#feat/e2-read-discipline"
+  claude plugin marketplace add "Nuclominus/agentic-sdlc-plugin#feat/e2-read-discipline"
 CLAUDE_CONFIG_DIR=/Users/roman/bench-env/arm-b \
   claude plugin install sdlc@agentic-sdlc
 ```
@@ -94,7 +94,7 @@ Notes on things that are **not** exposed as CLI flags and had to be handled dire
   {
     "extraKnownMarketplaces": {
       "agentic-sdlc": {
-        "source": { "source": "github", "repo": "Nuclominus/Agentic-SDLC-Pluguin", "ref": "develop" },
+        "source": { "source": "github", "repo": "Nuclominus/agentic-sdlc-plugin", "ref": "develop" },
         "autoUpdate": false
       }
     }
