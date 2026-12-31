@@ -19,9 +19,12 @@ const MIN_GIT = [2, 25, 0];
 // Settings of the user that would change what a call reads or prints; the ones for one command stand at its call.
 const PINNED = ["-c", "core.fsmonitor=false", "-c", "color.ui=false"];
 
+// A command that fails before it read its whole input also breaks the pipe; its exit code says why it failed.
+const crashed = (r) => Boolean(r.error) && !(r.error.code === "EPIPE" && r.status);
+
 function run(cwd, args, { input, env, timeout } = {}) {
   const r = spawnSync("git", [...PINNED, ...args], { cwd, input, timeout, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: env ? { ...process.env, ...env } : process.env });
-  return { code: r.error ? -1 : r.status ?? -1, out: r.stdout ?? "", printed: `${r.stdout ?? ""}\n${r.stderr ?? ""}`.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) };
+  return { code: crashed(r) ? -1 : r.status ?? -1, out: r.stdout ?? "", printed: `${r.stdout ?? ""}\n${r.stderr ?? ""}`.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) };
 }
 const list = (out) => out.split("\0").filter(Boolean);
 const nul = (paths) => paths.map((p) => `${p}\0`).join("");
@@ -460,9 +463,9 @@ function runGuard(root, id, known, unseen) {
   const r = spawnSync("bash", [SECRET_GUARD, "--push", id],
     { cwd: root, encoding: "utf8", input: known, maxBuffer: 64 * 1024 * 1024 });
   if (!r.error && r.status === 0 && r.stdout === "clean") return;
-  const paths = !r.error && r.status === 2 ? [...new Set(list(r.stdout))].sort() : [];
+  const paths = !crashed(r) && r.status === 2 ? [...new Set(list(r.stdout))].sort() : [];
   if (paths.length) throw new Error(`likely secret in the commits to push, so nothing was pushed: ${all(paths, SHOWN)}; a file that a later commit removed counts too${unseen ? "; the target has commits this clone does not have, so if these files are not new, a `git fetch` from it can clear them" : ""}`);
-  throw new Error(`the secret check did not run (${r.error || r.status === null ? "it could not start or was stopped" : `exit code ${r.status}`}), so nothing was pushed`);
+  throw new Error(`the secret check did not run (${crashed(r) || r.status === null ? "it could not start or was stopped" : `exit code ${r.status}`}), so nothing was pushed`);
 }
 
 /** Pushes the current branch to its push target, never with force, never to a base branch and never unscanned. */
